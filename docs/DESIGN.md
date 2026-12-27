@@ -87,7 +87,7 @@ REST and MQTT return the same command outcome model. Acceptance means locally qu
 
 Use one HTTP application with two listener types, TCP and Unix-domain stream sockets. Start with a restricted Unix socket or an explicitly configured bind on the restricted wired LAN. Direct unauthenticated TCP is available for the restricted wired network through an explicit bind address. With a reverse proxy, prefer a Unix socket in a restricted directory, owned by the daemon and accessible to the proxy group. The proxy handles TLS and any configured access control. Ignore forwarded identity headers by default. Scope any trusted proxy metadata to the dedicated listener. Use one same-origin UI and API, validate Host and browser origin on writes, and require JSON with a CSRF defense for browser mutations, including when application authentication is disabled.
 
-Proposed modes are `none`, `basic`, and `zerbi`. Basic can be enforced at the TLS-terminating proxy or offered as an application mode after deciding credential verification and storage. Use TLS on the client-facing leg for Basic. For zerbi, confirm the library API and whether browser login and REST clients need distinct flows against `auth.tspi.at`. Keep credentials separate from node files. [RFC 7617](https://www.rfc-editor.org/rfc/rfc7617.html)
+Proposed modes are `none`, `basic`, and `zerbi`. Basic can be enforced at the TLS-terminating proxy or offered as an application mode after deciding credential verification and storage. Use TLS on the client-facing leg for Basic. For zerbi, confirm the library API and whether browser login and REST clients need distinct flows against the deployment's OAuth provider. Keep credentials separate from node files. [RFC 7617](https://www.rfc-editor.org/rfc/rfc7617.html)
 
 Keep libmicrohttpd types and callbacks private to its adapter. The adapter owns listener lifecycle, connection handling, HTTP framing, deadlines and size limits. It passes a ZigHarbor request with method, path, query, headers, body and listener identity to the shared HTTP application. The application owns routing, authentication, browser request checks, REST, MCP and UI asset selection. It returns a ZigHarbor response with status, headers and body. Define ownership and lifetime of request and response data at that boundary. Apply the same HTTP contract checks to every backend, including both listener types, reverse-proxy behavior, malformed framing, request limits, authentication, and MCP request/response semantics. [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112.html)
 
@@ -131,8 +131,6 @@ See the [implementation plan](IMPLEMENTATION.md) for milestones, exit checks and
 
 ## 9. Decisions during implementation
 
-The Vellumor Workspace project hierarchy is **Wireless → Zigbee → Orchestrator → ZigHarbor**.
-
 | Decision | Suggested starting point |
 | --- | --- |
 | What deployment scale should we test? | Qualify FreeBSD and Linux. Start with one coordinator, one LAN and a modest number of devices. Set measurable limits once the intended node count is known. |
@@ -151,15 +149,4 @@ The Vellumor Workspace project hierarchy is **Wireless → Zigbee → Orchestrat
 
 Downloaded copies of the reference documents are stored locally in `docs/external/`, excluded by Git. The local index records source URLs and the SHA-256 manifest identifies the downloaded files.
 
-The Workspace hierarchy is Wireless → Zigbee → Orchestrator → ZigHarbor. The initial visible searches yielded no adapter-specific prior work. The project hub and its adapter, bridge, ZNP and router notes record documented findings. Board inspection, actual firmware identification, UART capture and RF measurements are pending.
-
-| Vellumor note | Entity UUID |
-| --- | --- |
-| Wireless | `fa13b726-f512-4b33-a2af-33c6bc492a75` |
-| Zigbee | `98247182-2f8b-4d99-bb9c-6052be163e56` |
-| Orchestrator | `8633f9a4-374f-4da0-a83b-ce4bd560d1e3` |
-| ZigHarbor | `15a0cd63-f4aa-4a04-9eb9-57d1bc167d7b` |
-| SONOFF ZBDongle-P | `d0438857-1e83-4af0-98a4-e92a8cf59db1` |
-| CP2102(N) serial bridge | `c0997141-1eb1-4ebc-98aa-3ec37255bfc7` |
-| TI Z-Stack ZNP and MT UART | `eb6b4848-1a28-4b56-a2bd-f5cbe3d344d7` |
-| Standalone ZBDongle-P router firmware | `9e1ea90e-47ff-4a45-9907-5bbe9d84707b` |
+Board inspection, actual firmware identification, UART capture and RF measurements are pending.
