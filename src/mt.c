@@ -4,31 +4,90 @@
 
 #define MT_SOF 0xfe
 
+#ifndef ZH_EVA
+/*@ requires \valid_read(bytes + (0 .. count - 1));
+    assigns \nothing;
+    ensures \result == mt_xor(bytes, count);
+*/
+#endif
 static uint8_t checksum(const uint8_t *bytes, size_t count)
 {
     uint8_t sum = 0;
+#ifndef ZH_EVA
+    /*@ loop invariant 0 <= i <= count;
+        loop invariant sum == mt_xor(bytes, i);
+        loop assigns i, sum;
+        loop variant count - i;
+    */
+#endif
     for (size_t i = 0; i < count; ++i)
         sum ^= bytes[i];
     return sum;
 }
 
-size_t mt_encode(const struct mt_frame *frame, uint8_t bytes[MT_MAX_FRAME])
+/*@ requires \valid(dest + (0 .. length - 1));
+    requires \valid_read(source + (0 .. length - 1));
+    requires \separated(dest + (0 .. length - 1), source + (0 .. length - 1));
+    assigns dest[0 .. length - 1];
+    ensures \forall integer i; 0 <= i < length ==> dest[i] == \old(source[i]);
+*/
+static void copy_payload(uint8_t *dest, const uint8_t *source, size_t length)
 {
-    if (frame->length > MT_MAX_PAYLOAD)
-        return 0;
-    bytes[0] = MT_SOF;
-    bytes[1] = (uint8_t)frame->length;
-    bytes[2] = frame->cmd0;
-    bytes[3] = frame->cmd1;
-    memcpy(bytes + 4, frame->data, frame->length);
-    bytes[4 + frame->length] = checksum(bytes + 1, frame->length + 3);
-    return frame->length + 5;
+    /*@ loop invariant 0 <= i <= length;
+        loop invariant \forall integer j; 0 <= j < i ==> dest[j] == \at(source[j], Pre);
+        loop assigns i, dest[0 .. length - 1];
+        loop variant length - i;
+    */
+    for (size_t i = 0; i < length; ++i)
+        dest[i] = source[i];
 }
 
+size_t mt_encode(const struct mt_frame *frame, uint8_t bytes[MT_MAX_FRAME])
+{
+    size_t length = frame->length;
+    if (length > MT_MAX_PAYLOAD)
+        return 0;
+    uint8_t cmd0 = frame->cmd0, cmd1 = frame->cmd1;
+    copy_payload(bytes + 4, frame->data, length);
+    bytes[0] = MT_SOF;
+    bytes[1] = (uint8_t)length;
+    bytes[2] = cmd0;
+    bytes[3] = cmd1;
+    uint8_t fcs = checksum(bytes + 1, length + 3);
+#ifndef ZH_EVA
+    /*@ assert fcs == mt_xor(bytes + 1, length + 3); */
+    /*@ assert \separated(bytes + (4 + length), bytes + (1 .. 3 + length)); */
+#endif
+    bytes[4 + length] = fcs;
+    return length + 5;
+}
+
+#ifndef ZH_EVA
+/*@ requires \valid(parser);
+    requires count <= parser->used <= MT_MAX_FRAME;
+    assigns parser->used, parser->bytes[0 .. parser->used - count - 1];
+    ensures parser->used == \old(parser->used) - count;
+    ensures \forall integer i; 0 <= i < parser->used ==>
+              parser->bytes[i] == \old(parser->bytes[count+i]);
+*/
+#endif
 static void consume(struct mt_parser *parser, size_t count)
 {
+    if (!count)
+        return;
     parser->used -= count;
-    memmove(parser->bytes, parser->bytes + count, parser->used);
+#ifndef ZH_EVA
+    /*@ loop invariant 0 <= i <= parser->used;
+        loop invariant \forall integer j; 0 <= j < i ==>
+          parser->bytes[j] == \at(parser->bytes[count+j], Pre);
+        loop invariant \forall integer j; i <= j < \at(parser->used, Pre) ==>
+          parser->bytes[j] == \at(parser->bytes[j], Pre);
+        loop assigns i, parser->bytes[0 .. parser->used - 1];
+        loop variant parser->used - i;
+    */
+#endif
+    for (size_t i = 0; i < parser->used; ++i)
+        parser->bytes[i] = parser->bytes[count + i];
 }
 
 void mt_feed(struct mt_parser *parser, const uint8_t *data, size_t size,

@@ -5,17 +5,38 @@
 #include <string.h>
 #include <unistd.h>
 
+/*@ requires 0 <= value <= 15;
+    assigns \nothing;
+    ensures zh_hex_digit(\result) && zh_hex_value(\result) == value;
+*/
+static char hex_digit(unsigned value)
+{
+    return (char)(value < 10 ? '0' + value : 'a' + value - 10);
+}
+
 void zh_ieee_format(char out[17], const uint8_t bytes[8])
 {
-    static const char hex[] = "0123456789abcdef";
+    /*@ loop invariant 0 <= i <= 8;
+        loop invariant \forall integer j; 0 <= j < i ==>
+          zh_hex_digit(out[2*j]) && zh_hex_digit(out[2*j+1]);
+        loop invariant \forall integer j; 0 <= j < i ==>
+          16 * zh_hex_value(out[2*j]) + zh_hex_value(out[2*j+1]) == bytes[7-j];
+        loop assigns i, out[0 .. 15];
+        loop variant 8 - i;
+    */
     for (unsigned i = 0; i < 8; ++i) {
         uint8_t value = bytes[7 - i];
-        out[2 * i] = hex[value >> 4];
-        out[2 * i + 1] = hex[value & 15];
+        out[2 * i] = hex_digit(value / 16);
+        out[2 * i + 1] = hex_digit(value % 16);
     }
     out[16] = 0;
 }
 
+/*@ requires zh_hex_digit(ch);
+    assigns \nothing;
+    ensures \result == zh_hex_value(ch);
+    ensures 0 <= \result <= 15;
+*/
 static unsigned nibble(char ch)
 {
     return ch >= 'a' ? (unsigned)(ch - 'a') + 10 : (unsigned)(ch - '0');
@@ -23,8 +44,14 @@ static unsigned nibble(char ch)
 
 void zh_ieee_encode(uint8_t out[8], const char id[17])
 {
+    /*@ loop invariant 0 <= i <= 8;
+        loop invariant \forall integer j; 0 <= j < i ==>
+          out[7-j] == 16 * zh_hex_value(id[2*j]) + zh_hex_value(id[2*j+1]);
+        loop assigns i, out[0 .. 7];
+        loop variant 8 - i;
+    */
     for (unsigned i = 0; i < 8; ++i)
-        out[7 - i] = (uint8_t)((nibble(id[2 * i]) << 4) | nibble(id[2 * i + 1]));
+        out[7 - i] = (uint8_t)(16 * nibble(id[2 * i]) + nibble(id[2 * i + 1]));
 }
 
 int zh_network_decode(const cJSON *root, struct zh_network_identity *identity)

@@ -328,15 +328,42 @@ int zh_json_bool(const cJSON *object, const char *key, int *out)
     return 1;
 }
 
+/*@ predicate topic_byte{L}(char *path, integer i) =
+      (unsigned char)path[i] >= 32 && path[i] != 127 &&
+      path[i] != '+' && path[i] != '#' &&
+      (path[i] == '/' ==> path[i+1] != 0 && path[i+1] != '/');
+*/
+
+/*@ requires valid_read_string(path);
+    requires strlen(path) < (size_t)(-1);
+    assigns \nothing;
+    ensures \result == 0 || \result == 1;
+    ensures \result == 1 ==> strlen(path) > 0 && path[0] != '/' &&
+      (\forall integer i; 0 <= i < strlen(path) ==> topic_byte(path, i));
+    ensures \result == 0 && strlen(path) > 0 && path[0] != '/' ==>
+      (\exists integer i; 0 <= i < strlen(path) && !topic_byte(path, i));
+*/
 int zh_topic_path(const char *path)
 {
     if (!*path || *path == '/')
         return 0;
-    for (; *path; ++path) {
-        unsigned char ch = (unsigned char)*path;
-        if (ch == '+' || ch == '#' || ch < 32 || ch == 127 ||
-            (ch == '/' && (path[1] == '/' || !path[1])))
+    /*@ loop invariant 0 <= i <= strlen(path);
+        loop invariant \forall integer j; 0 <= j < i ==> topic_byte(path, j);
+        loop assigns i;
+        loop variant strlen(path) - i;
+    */
+    for (size_t i = 0; path[i]; ++i) {
+        /*@ assert i < strlen(path); */
+        char ch = path[i];
+        if (ch == '+' || ch == '#' || (unsigned char)ch < 32 || ch == 127) {
+            /*@ assert !topic_byte(path, i); */
             return 0;
+        }
+        if (ch == '/' && (path[i+1] == '/' || !path[i+1])) {
+            /*@ assert !topic_byte(path, i); */
+            return 0;
+        }
+        /*@ assert topic_byte(path, i); */
     }
     return 1;
 }

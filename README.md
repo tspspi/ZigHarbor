@@ -53,6 +53,7 @@ first published GitHub source revision.
 gmake test-asan
 gmake test-ubsan
 gmake test-eva
+gmake test-wp
 ```
 
 `test-asan` and `test-ubsan` run the core and integration fixtures in separate
@@ -64,7 +65,16 @@ cJSON with the selected compiler's sanitizer runtime. Use
 the harness in `tests/eva_mt.c`. It checks encoding bounds, a fragmented
 maximum-size frame, malformed frames, reply dispatch, timeout, and reconnect.
 Eva alarms fail the target. The analysis covers the harness scenarios in
-`src/mt.c`. Set `FRAMA_C` if the executable is outside `PATH`.
+`src/mt.c`. WP checks the encoding and overlapping-copy contracts that Eva
+cannot discharge. Set `FRAMA_C` if the executable is outside `PATH`.
+
+`test-wp` checks the ACSL contracts and generated runtime-error guards for
+MT encoding and buffer operations, IEEE address conversion, MQTT topic path
+validation, and joined-node lookup. It requires Frama-C and the
+provers configured in Why3. The default `WP_PROVERS` is `alt-ergo,z3`. The
+target records the proof results in `build/wp.log` and fails if an
+obligation remains unproved. The proofs apply to these functions under their documented
+preconditions. The runtime suites exercise the rest of the daemon.
 
 - [Configuration](docs/CONFIGURATION.md)
 - [Design](docs/DESIGN.md)

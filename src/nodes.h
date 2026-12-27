@@ -47,7 +47,20 @@ struct zh_registry {
 int zh_registry_open(struct zh_registry *, const char *);
 void zh_registry_close(struct zh_registry *);
 struct zh_node *zh_node_find(struct zh_registry *, const char *);
-struct zh_node *zh_node_address(struct zh_registry *, uint16_t);
+/*@ requires \valid_read(registry);
+    requires registry->count <= ZH_MAX_NODES;
+    assigns \result \from registry, registry->count,
+      registry->nodes[0 .. registry->count - 1].joined,
+      registry->nodes[0 .. registry->count - 1].short_address, address;
+    ensures \result == \null <==> (\forall integer i; 0 <= i < registry->count ==>
+      !registry->nodes[i].joined || registry->nodes[i].short_address != address);
+    ensures \result != \null ==> (\exists integer i; 0 <= i < registry->count &&
+      \result == &registry->nodes[i] &&
+      registry->nodes[i].joined && registry->nodes[i].short_address == address &&
+      (\forall integer j; 0 <= j < i ==>
+        !registry->nodes[j].joined || registry->nodes[j].short_address != address));
+*/
+struct zh_node *zh_node_address(struct zh_registry *registry, uint16_t address);
 struct zh_node *zh_node_join(struct zh_registry *, const char *, uint16_t, bool);
 int zh_node_topic_available(const struct zh_registry *, const struct zh_node *, const char *);
 int zh_node_decode(const cJSON *, struct zh_node *);

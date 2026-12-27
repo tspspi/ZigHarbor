@@ -2,6 +2,7 @@ CC ?= cc
 PKG_CONFIG ?= pkg-config
 PYTHON ?= python3
 FRAMA_C ?= frama-c
+WP_PROVERS ?= alt-ergo,z3
 PREFIX ?= /usr/local
 DESTDIR ?=
 CFLAGS ?= -O2 -g
@@ -19,7 +20,7 @@ DAEMON = $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(CORE) backup mqtt http $(HTT
 
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
-.PHONY: all test test-core test-integration test-browser test-sanitizers test-asan test-ubsan test-eva clean install
+.PHONY: all test test-core test-integration test-browser test-sanitizers test-asan test-ubsan test-eva test-wp clean install
 all: $(BUILD_DIR)/zigharbord $(BUILD_DIR)/zigharborctl
 
 $(BUILD_DIR):
@@ -73,8 +74,23 @@ test-ubsan:
 	    CFLAGS="$(CFLAGS) -O1 -fno-omit-frame-pointer -fsanitize=undefined -fno-sanitize-recover=all" test
 
 test-eva:
-	$(FRAMA_C) -cpp-extra-args="-Isrc" -eva -eva-slevel 300 \
+	$(FRAMA_C) -cpp-extra-args="-Isrc -DZH_EVA" -eva -eva-slevel 300 \
 	    -eva-warn-key alarm=abort -eva-no-print src/mt.c tests/eva_mt.c
+
+WP_FUNCTIONS = checksum,copy_payload,mt_encode,consume,mt_link_connect,mt_get16,mt_put16
+WP_FUNCTIONS := $(WP_FUNCTIONS),hex_digit,nibble,zh_ieee_format,zh_ieee_encode
+WP_FUNCTIONS := $(WP_FUNCTIONS),zh_topic_path,zh_node_address
+
+test-wp: | $(BUILD_DIR)
+	$(FRAMA_C) -cpp-extra-args="$(CPPFLAGS) $(CPPFLAGS_LOCAL)" \
+	    -kernel-warn-key annot:missing-spec=inactive \
+	    -wp -wp-rte -wp-fct $(WP_FUNCTIONS) -wp-prover "$(WP_PROVERS)" \
+	    -wp-par 4 -wp-timeout 10 -wp-split \
+	    src/mt.c src/coordinator.c src/json.c src/nodes.c \
+	    > "$(BUILD_DIR)/wp.log" 2>&1 || { cat "$(BUILD_DIR)/wp.log"; exit 1; }
+	cat "$(BUILD_DIR)/wp.log"
+	awk '/^\[wp\] Proved goals:/ { passed = $$4 == $$6 && $$6 > 0 } \
+	    END { exit !passed }' "$(BUILD_DIR)/wp.log"
 
 install: all
 	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(PREFIX)/sbin"

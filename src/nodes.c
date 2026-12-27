@@ -46,6 +46,12 @@ struct zh_node *zh_node_find(struct zh_registry *registry, const char *ieee)
 
 struct zh_node *zh_node_address(struct zh_registry *registry, uint16_t address)
 {
+    /*@ loop invariant 0 <= i <= registry->count;
+        loop invariant \forall integer j; 0 <= j < i ==>
+          !registry->nodes[j].joined || registry->nodes[j].short_address != address;
+        loop assigns i;
+        loop variant registry->count - i;
+    */
     for (size_t i = 0; i < registry->count; ++i)
         if (registry->nodes[i].joined && registry->nodes[i].short_address == address)
             return &registry->nodes[i];
