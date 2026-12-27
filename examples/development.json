@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "state_dir": "state",
+  "web_dir": "web",
+  "serial": {"mode": "simulated"},
+  "mqtt": {"base_topic": "zigharbor", "retain_state": true},
+  "http": {"address": "127.0.0.1", "port": 8080, "auth": "none"}
+}

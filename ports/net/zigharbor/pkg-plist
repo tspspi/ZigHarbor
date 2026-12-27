@@ -1,0 +1,7 @@
+bin/zigharborctl
+sbin/zigharbord
+@sample etc/zigharbord.json.sample
+share/zigharbor/cJSON-LICENSE
+share/zigharbor/web/app.js
+share/zigharbor/web/index.html
+share/zigharbor/web/style.css

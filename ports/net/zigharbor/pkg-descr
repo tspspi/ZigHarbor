@@ -1,0 +1,3 @@
+ZigHarbor is a C99 host daemon for TI Z-Stack Zigbee coordinators. It
+provides local JSON device storage, MQTT integration, a browser dashboard,
+a REST API, an HTTP MCP endpoint, and a CLI for commissioning.

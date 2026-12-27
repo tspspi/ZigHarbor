@@ -4,7 +4,7 @@ The first hardware milestone is one contact sensor and one motion sensor on a fr
 
 ## Baseline and build workflow
 
-Commit the agreed design and this plan as `Finished design` before source implementation or builds begin. Use a root `GNUmakefile` for the daemon, CLI, and test fixtures. Invoke GNU Make as `gmake` on FreeBSD and as `make` where that is GNU Make on Linux. Honor toolchain flags, `PREFIX`, and `DESTDIR` for package staging.
+Commit the agreed design and this plan as `Finished design` before source implementation or builds begin. Use a root `Makefile` for the daemon, CLI, and test fixtures. Invoke GNU Make as `gmake` on FreeBSD and as `make` where that is GNU Make on Linux. Honor toolchain flags, `PREFIX`, and `DESTDIR` for package staging.
 
 Provide a FreeBSD overlay port under `ports/net/zigharbor/`. Its BSD Makefile invokes the project build through `USES=gmake`. Include the port description, packaging metadata, staged install manifest, and distfile checksums with the first buildable release. Use `USE_GITHUB` with the actual GitHub owner and repository, and an immutable version tag or commit. Generate `distinfo` from that published source after the push. Verify fetch, checksum, build, and stage from the overlay port. [FreeBSD Porter's Handbook](https://docs.freebsd.org/en/books/porters-handbook/makefiles/)
 
@@ -33,6 +33,15 @@ Provide a FreeBSD overlay port under `ports/net/zigharbor/`. Its BSD Makefile in
 - Verify serial loss, broker loss, dongle reset, daemon restart, and join-window expiry. Keep status inspectable during degraded operation. Verify that recovery resumes the established network and restores device handling.
 
 **Exit check.** The daemon can run the test network and resume after detach/reattach without an operator restarting or reconfiguring it. The exact firmware and USB observations are recorded separately from simulation results.
+
+The software startup paths, including explicit formation and adoption, saved
+network resume, and re-registration after reattach, are covered by the ZNP
+pseudo-terminal fixture. The REST and dashboard maintenance controls expose
+startup actions and portable configuration backup and restore. The fixture
+exercises protocol behavior without establishing hardware or RF compatibility.
+See [configuration](CONFIGURATION.md#coordinator-startup) and the
+[C module diagram](modules.svg).
+
 
 ## 4. Qualify contact and motion devices
 

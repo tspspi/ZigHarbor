@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ZigHarbor</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><span class="mark" aria-hidden="true">Z</span><h1>ZigHarbor</h1></div>
+    <div id="simulation" class="pill" hidden>Simulated network</div>
+  </header>
+  <main>
+    <section class="summary" aria-label="Network and commissioning">
+      <div class="panel overview">
+        <h2>Network</h2>
+        <dl>
+          <div><dt>Coordinator</dt><dd id="radio">Connecting</dd></div>
+          <div><dt>MQTT broker</dt><dd id="broker">Connecting</dd></div>
+          <div><dt>Channel</dt><dd id="channel">—</dd></div>
+          <div><dt>Devices</dt><dd id="total">—</dd></div>
+        </dl>
+        <p id="health" class="error" hidden></p>
+      </div>
+      <div class="panel commissioning">
+        <h2>Commissioning</h2>
+        <p id="join-state" aria-live="polite">Checking join status</p>
+        <p id="join-deadline" class="subtle" hidden>Closes at <time></time></p>
+        <div class="actions">
+          <button type="button" id="join-open" disabled>Open for 60 seconds</button>
+          <button type="button" id="join-close" class="secondary" disabled>Close</button>
+        </div>
+      </div>
+    </section>
+    <p id="message" role="status" hidden></p>
+    <section class="panel inventory">
+      <div class="section-head">
+        <h2>Devices</h2>
+        <label for="filter">Search devices</label>
+        <input id="filter" type="search" placeholder="Name, location or IEEE address">
+      </div>
+      <p class="empty" id="empty">Loading devices…</p>
+      <div id="devices"></div>
+    </section>
+    <details class="panel maintenance">
+      <summary>Coordinator and configuration</summary>
+      <div class="summary maintenance-grid">
+        <section>
+          <h2>Coordinator startup</h2>
+          <p id="radio-identity" class="subtle"></p>
+          <form id="network-action" class="maintenance-form">
+            <label>Action
+              <select id="network-action-mode" name="mode">
+                <option value="resume">Resume saved network</option>
+                <option value="adopt">Adopt existing network</option>
+                <option value="form">Form fresh network</option>
+              </select>
+            </label>
+            <div class="maintenance-form" id="network-target" hidden>
+              <label>Coordinator IEEE address<input name="coordinator" maxlength="16" spellcheck="false" pattern="[0-9a-f]{16}"></label>
+              <label>Extended PAN ID<input name="extended_pan" maxlength="16" spellcheck="false" pattern="[0-9a-f]{16}"></label>
+            </div>
+            <div class="form-pair" id="network-formation" hidden>
+              <label>PAN ID (decimal)<input type="number" name="pan_id" min="1" max="65534"></label>
+              <label>Channel<input type="number" name="channel" min="11" max="26"></label>
+            </div>
+            <p class="subtle" id="network-action-help"></p>
+            <label>Confirmation<input name="confirm" required autocomplete="off" spellcheck="false"></label>
+            <button type="submit" class="secondary" id="network-submit" disabled>Start coordinator action</button>
+          </form>
+          <p id="network-action-feedback" role="status" hidden></p>
+        </section>
+        <section>
+          <h2>Configuration backup</h2>
+          <p class="subtle">Includes network identity, MQTT preferences and device records. Radio keys and host credentials stay on this system.</p>
+          <a class="download" href="/api/v1/backup" download="zigharbor-backup.json">Download backup</a>
+          <form id="restore" class="maintenance-form">
+            <label>Configuration bundle<input type="file" name="bundle" accept=".json,application/json" required></label>
+            <p class="subtle" id="restore-preview" hidden></p>
+            <label>Type RESTORE to merge the bundle<input name="confirm" required autocomplete="off" spellcheck="false"></label>
+            <button type="submit" class="secondary" id="restore-submit" disabled>Restore configuration</button>
+          </form>
+          <p id="restore-feedback" role="status" hidden></p>
+        </section>
+      </div>
+    </details>
+    <dialog id="detail">
+      <form id="edit">
+        <div class="section-head">
+          <h2 id="detail-title">Device details</h2>
+          <button id="detail-close" class="secondary" type="button">Close</button>
+        </div>
+        <p id="device-id"></p>
+        <label>Label<input name="label" maxlength="127"></label>
+        <label>Location<input name="location" maxlength="127"></label>
+        <label>MQTT device topic<input name="device_topic" required maxlength="127"></label>
+        <label>Retain state
+          <select name="retain_state">
+            <option value="-1">Use daemon default</option>
+            <option value="1">Retain</option>
+            <option value="0">Do not retain</option>
+          </select>
+        </label>
+        <button type="submit">Save settings</button>
+      </form>
+      <section class="trace">
+        <div class="section-head">
+          <h3>Message trace</h3>
+          <button type="button" class="secondary" id="trace-toggle">Enable tracing</button>
+        </div>
+        <p id="detail-error" class="error" role="status" hidden></p>
+        <pre id="trace-output" tabindex="0"></pre>
+      </section>
+    </dialog>
+  </main>
+</body>
+</html>
