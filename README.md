@@ -1,29 +1,101 @@
 # ZigHarbor
 
-ZigHarbor is a C99 Zigbee coordinator application for FreeBSD and Linux,
-using TI Z-Stack ZNP. The current development target is a simulated contact
-and motion sensor network.
+![ZigHarbor logo](docs/logo.png)
 
-## Build and exercise the simulation
+ZigHarbor runs a local Zigbee coordinator and publishes device state to
+MQTT. The daemon and command-line client are written in C99 for FreeBSD and
+Linux. The coordinator connects over a serial port using TI Z-Stack ZNP.
+Network formation, restart recovery, and a physical contact sensor have been
+tested on FreeBSD with a SONOFF ZBDongle-P (`CC2652P`, firmware build 20210708).
 
-Use GNU Make (`gmake` on FreeBSD), a C compiler, pkg-config, libmicrohttpd,
-and libmosquitto. The cJSON source is included. The integration fixtures also
-use curl and the Mosquitto broker and client executables to run a private
-loopback test broker.
+## Features
 
-With Python 3, Chromium or Chrome, and ChromeDriver already available,
-`gmake test-browser` runs the dashboard in a temporary local browser session.
-It checks that the dashboard, REST, MCP, and CLI report the same commissioning
-deadline and closed state.
+* Resume a saved network, adopt the network already on the coordinator or
+  form a fresh network on a blank coordinator. Select the radio by serial
+  device path or USB serial number.
+* Commission devices from the web interface, REST, MCP, or the CLI. The web
+  interface supports accepting, rejecting, removing, and pairing a device
+  again. Device profiles currently cover IAS contact and motion sensors
+  and occupancy sensors.
+* Display the latest reading and its timestamp, battery percentage and
+  voltage when reported, and low-battery and tamper flags. Enable message
+  tracing per device from the dashboard.
+* Publish JSON state and events via MQTT 3.1.1. Configure the base topic,
+  each device's topic, and state retention independently.
+* Store network identity and one JSON record per device on disk. Set a
+  label and location for each device and export or restore the configuration
+  and inventory from the dashboard.
+* Serve the web interface and REST on TCP or a Unix domain socket. Optionally
+  enable Streamable HTTP MCP with permissions per API key.
+
+## Building
+
+The build requires a C99 compiler, GNU Make, `pkg-config`, `libmosquitto`, and
+`libmicrohttpd`. The `cJSON` source is included in the repository.
 
 ```sh
 gmake
-gmake test
-build/zigharbord -c examples/development.json
 ```
 
-Open [the dashboard](http://127.0.0.1:8080/) or use the CLI from another
-terminal.
+On Linux, use `make` if it is GNU Make. The binaries are
+`build/zigharbord` and `build/zigharborctl`. The `install` target honors
+`PREFIX` and `DESTDIR`. See the [FreeBSD port overlay](ports/net/zigharbor/README.md)
+for the source-release packaging steps.
+
+## Configuration and launch
+
+Connect the coordinator and make sure the user running the daemon can open
+its serial device for reading and writing. Create `state/zigharbor.json`
+from the repository root. Replace the sample path with the actual device
+(for example `/dev/cuaU0` on FreeBSD or `/dev/ttyUSB0` on Linux).
+
+```sh
+mkdir -p state
+```
+
+```json
+{
+  "version": 1,
+  "state_dir": "state/coordinator",
+  "web_dir": "web",
+  "serial": {
+    "mode": "serial",
+    "path": "/dev/cuaU0",
+    "baud": 115200,
+    "data_bits": 8,
+    "parity": "none",
+    "stop_bits": 1,
+    "flow_control": false
+  },
+  "http": {
+    "address": "127.0.0.1",
+    "port": 8080,
+    "auth": "none"
+  }
+}
+```
+
+Start the daemon in the foreground.
+
+```sh
+build/zigharbord -c state/zigharbor.json
+```
+
+Open [the dashboard](http://127.0.0.1:8080/). On first startup, open
+**Coordinator and configuration**. Use **Form fresh network** for a blank
+coordinator, or **Adopt existing network** if you want to use the network
+already on the radio. Follow the confirmation prompt in the dashboard.
+Subsequent starts use the saved network identity. Keep a separate
+`state_dir` for each network.
+
+Once the coordinator is ready, open the 60-second commissioning window
+and put the sensor into pairing mode. ZigHarbor interviews it under
+**Pending devices**. Select **Accept** to add it to the managed inventory
+and enable its MQTT publication. Pending devices have already joined
+the Zigbee network. To bring back a removed or rejected device, select
+**Allow pairing again** before opening a new commissioning window.
+
+The CLI can check status and operate the same commissioning window.
 
 ```sh
 build/zigharborctl status
@@ -32,51 +104,56 @@ build/zigharborctl join-status
 build/zigharborctl join-close
 ```
 
-The example binds to loopback, uses local JSON files in `state`, and has MQTT
-and MCP disabled initially. With a broker configured, simulated state can
-publish to `zigharbor/00124b0000000001/state` and
-`zigharbor/00124b0000000002/state`. The two nodes report synthetic contact and
-motion readings after commissioning. The dashboard's **Coordinator and configuration**
-panel provides confirmed startup actions and portable configuration backup and
-restore. Serial mode can resume, adopt, or provision a Z-Stack 3.x coordinator.
-The startup flows were exercised with a simulated ZNP peer over a serial
-pseudo-terminal. Physical ZBDongle-P firmware, USB and RF verification remain
-separate.
+The example binds to loopback. For access through an authenticated reverse
+proxy, configure a restricted Unix domain socket. Use `zigharborctl -s <socket>`
+for a daemon listening on that socket. Send `SIGHUP` to reload the daemon
+JSON configuration. For all settings, see [Configuration](docs/CONFIGURATION.md).
 
-The root build honors `PREFIX` and `DESTDIR` for install staging. The
-[FreeBSD port overlay](ports/net/zigharbor/README.md) is prepared for the
-first published GitHub source revision.
+## MQTT
 
-## Sanitizers and static analysis
+To enable MQTT, add an `mqtt` object at the top level of the daemon
+configuration. Set `host` and `port` to your broker.
+
+```json
+{
+  "mqtt": {
+    "host": "127.0.0.1",
+    "port": 1883,
+    "base_topic": "zigharbor",
+    "retain_state": true
+  }
+}
+```
+
+The default device topic is its hexadecimal IEEE address. Change it in
+the device details if you want a name such as `entry/front-door`.
+
+| Topic | Contents |
+| --- | --- |
+| `{base_topic}/{device_topic}/state` | Latest reading, timestamp, and battery information when reported. Retention is configurable. |
+| `{base_topic}/{device_topic}/event` | Live device changes. |
+| `{base_topic}/{device_topic}/low-battery` | Live low-battery warning for one device. |
+| `{base_topic}/_daemon/low-battery` | The same warning payload from every accepted device, including its IEEE address. |
+| `{base_topic}/_daemon/availability` | Daemon availability, with an MQTT last will. |
+
+## Development
 
 ```sh
-gmake test-asan
-gmake test-ubsan
+gmake test
+gmake test-browser
+gmake test-sanitizers
 gmake test-eva
 gmake test-wp
 ```
 
-`test-asan` and `test-ubsan` run the core and integration fixtures in separate
-build directories. They instrument the ZigHarbor binaries and the bundled
-cJSON with the selected compiler's sanitizer runtime. Use
-`gmake test-sanitizers` to run both.
+The integration tests use curl and the Mosquitto broker and client tools.
+The browser test requires Python 3, Chromium or Chrome, and ChromeDriver.
+The sanitizer target runs ASan and UBSan in separate build directories.
+The Frama-C targets run Eva on the MT framing and transport harness and
+check selected ACSL contracts with WP. The default WP provers are Alt-Ergo
+and Z3, configured in Why3.
 
-`test-eva` uses Frama-C Eva to analyze the MT framing and link code with
-the harness in `tests/eva_mt.c`. It checks encoding bounds, a fragmented
-maximum-size frame, malformed frames, reply dispatch, timeout, and reconnect.
-Eva alarms fail the target. The analysis covers the harness scenarios in
-`src/mt.c`. WP checks the encoding and overlapping-copy contracts that Eva
-cannot discharge. Set `FRAMA_C` if the executable is outside `PATH`.
-
-`test-wp` checks the ACSL contracts and generated runtime-error guards for
-MT encoding and buffer operations, IEEE address conversion, MQTT topic path
-validation, and joined-node lookup. It requires Frama-C and the
-provers configured in Why3. The default `WP_PROVERS` is `alt-ergo,z3`. The
-target records the proof results in `build/wp.log` and fails if an
-obligation remains unproved. The proofs apply to these functions under their documented
-preconditions. The runtime suites exercise the rest of the daemon.
-
-- [Configuration](docs/CONFIGURATION.md)
-- [Design](docs/DESIGN.md)
-- [Implementation plan](docs/IMPLEMENTATION.md)
-- [C module diagram](docs/modules.svg)
+* [Configuration](docs/CONFIGURATION.md)
+* [Design](docs/DESIGN.md)
+* [Implementation plan](docs/IMPLEMENTATION.md)
+* [C module diagram](docs/modules.svg)
