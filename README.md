@@ -1,5 +1,7 @@
 # ZigHarbor
 
+__NOTE:__ This project is work in progress, only one sensor type has been tested till now
+
 ![ZigHarbor logo](docs/logo.png)
 
 ZigHarbor runs a local Zigbee coordinator and publishes device state to
@@ -108,6 +110,79 @@ The example binds to loopback. For access through an authenticated reverse
 proxy, configure a restricted Unix domain socket. Use `zigharborctl -s <socket>`
 for a daemon listening on that socket. Send `SIGHUP` to reload the daemon
 JSON configuration. For all settings, see [Configuration](docs/CONFIGURATION.md).
+
+## REST API
+
+The REST API uses the same listener as the web interface. To inspect the
+network or list devices from the host running the daemon, use curl.
+
+```sh
+curl -fsS http://127.0.0.1:8080/api/v1/status
+curl -fsS http://127.0.0.1:8080/api/v1/nodes
+```
+
+Use `/api/v1/join-window` for commissioning and
+`/api/v1/nodes/<ieee>/admission` to accept, reject, remove, or allow a
+device to pair again. See the [REST request formats](docs/CONFIGURATION.md#device-approval-and-removal).
+
+## MCP
+
+MCP is optional and uses Streamable HTTP. From the repository root, create a
+private key file for a read-only client.
+
+```sh
+mkdir -p state
+(umask 077; set -C; openssl rand -hex 32 > state/mcp-reader.key)
+```
+
+Add the `mcp` object inside the existing `http` section of
+`state/zigharbor.json`.
+
+```json
+{
+  "http": {
+    "address": "127.0.0.1",
+    "port": 8080,
+    "auth": "none",
+    "mcp": {
+      "enabled": true,
+      "keys": [
+        {
+          "name": "reader",
+          "file": "state/mcp-reader.key",
+          "permissions": ["device.read"]
+        }
+      ]
+    }
+  }
+}
+```
+
+Start the daemon with this configuration or send `SIGHUP` to reload it.
+Configure your MCP client to use Streamable HTTP at
+`http://127.0.0.1:8080/mcp?api_key=<key>`, replacing `<key>` with the
+contents of the key file. You can list the available tools from the command
+line.
+
+```sh
+printf 'url = "http://127.0.0.1:8080/mcp?api_key=%s"\n' "$(cat state/mcp-reader.key)" |
+    curl -fsS --config - \
+      -H 'Content-Type: application/json' \
+      -H 'Accept: application/json, text/event-stream' \
+      --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Create separate keys for clients that need different permissions.
+
+| Permission | MCP tools |
+| --- | --- |
+| `device.read` | Read coordinator status, device inventory, readings, and traces. |
+| `device.write` | Open or close commissioning and enable or disable device tracing. |
+| `config.read` | Read non-secret daemon configuration. |
+| `config.write` | Change device metadata, MQTT mappings, and default state retention. |
+
+If you expose MCP through a reverse proxy, keep query strings out of its access
+logs because they contain the API key. See [MCP configuration](docs/CONFIGURATION.md#mcp-credentials).
 
 ## MQTT
 
