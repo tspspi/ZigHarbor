@@ -72,6 +72,50 @@ restart can recognize a completed formation without issuing it again. A
 pending attempt with an unresolved result remains visible as a diagnostic.
 After the identity is recorded, reconnects do identity checks and reuse it.
 
+## Device approval and removal
+
+Open the commissioning window to let new devices join Zigbee. ZigHarbor
+interviews them and shows them under **Pending devices**. Select **Accept**
+to add a device to the managed inventory and publish its latest state.
+MQTT state and events are held while a device is pending. Device records
+created before this feature are treated as accepted.
+
+Select **Reject** on a pending device or **Remove device** in an accepted
+device's details. After confirmation, ZigHarbor blocks the IEEE address and
+requests that the device leave without rejoining. Removal also queues cleanup
+of its retained MQTT state. The dashboard keeps the record under **Rejected
+and removed devices** and shows **Leave pending** until ZigHarbor receives
+a successful leave response or a matching leave indication. An offline
+device may need to announce itself again before ZigHarbor can retry.
+Rejected or removed devices stay blocked after daemon restart and if they
+announce during a later commissioning window.
+
+To recommission the same device, choose **Allow pairing again**, open the
+commissioning window, and put the device into pairing mode. It returns to
+**Pending devices** for a fresh interview and approval. ZigHarbor preserves
+its label, location, and MQTT topic and waits for fresh readings.
+
+The REST action is `POST /api/v1/nodes/{ieee}/admission` with
+`{"action":"accept"}`, `{"action":"reject","confirm":"REJECT"}`, or
+`{"action":"remove","confirm":"REMOVE"}`, or `{"action":"pair_again"}`.
+The node response includes
+`admission` and `leave`. HTTP 409 means the current admission status does
+not allow the requested transition.
+
+## Battery reports and MQTT warnings
+
+The dashboard and MQTT state show battery percentage and voltage when the
+device reports those Power Configuration attributes. The state payload uses
+`battery_percent`, `battery_voltage_v`, and `battery_observed_ms`. The
+`low_battery` flag reflects either an IAS Zone low-battery flag or an active
+reported Power Configuration battery alarm.
+
+When an accepted device enters a low-battery state, ZigHarbor publishes the
+same JSON warning to `{base_topic}/{device_topic}/low-battery` and
+`{base_topic}/_daemon/low-battery`. The payload includes the device IEEE
+address, device topic, event timestamp, and available readings. Warnings are
+live-only and non-retained. The latest alarm flag remains in device state.
+
 ## Portable configuration backup and restore
 
 The dashboard downloads JSON from `GET /api/v1/backup` and uploads it through

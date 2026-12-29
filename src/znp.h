@@ -19,9 +19,10 @@ enum {
     ZNP_AF_REGISTER = 0, ZNP_AF_DATA = 1, ZNP_AF_CONFIRM = 0x80,
     ZNP_AF_INCOMING = 0x81,
     ZNP_ACTIVE_EP = 5, ZNP_SIMPLE_DESC = 4, ZNP_PERMIT_JOIN = 0x36,
+    ZNP_LEAVE = 0x34, ZNP_LEAVE_RSP = 0xb4, ZNP_LEAVE_IND = 0xc9,
     ZNP_NWK_INFO = 0x50, ZNP_ACTIVE_EP_RSP = 0x85, ZNP_SIMPLE_DESC_RSP = 0x84,
     ZNP_PERMIT_JOIN_RSP = 0xb6, ZNP_ANNOUNCE = 0xc1,
-    ZH_ENDPOINT = 1, ZH_IAS = 0x0500, ZH_OCCUPANCY = 0x0406
+    ZH_ENDPOINT = 1, ZH_POWER = 0x0001, ZH_IAS = 0x0500, ZH_OCCUPANCY = 0x0406
 };
 
 struct znp_sim_frame {
@@ -43,6 +44,7 @@ struct znp_sim {
     unsigned channel, formation_requests, nv_writes;
     bool registered, announce_again, overflow;
     bool network_active, network_saved, direct_callbacks, distribution, new_key;
+    bool idle_ieee_placeholder, incoming_trailer;
 };
 
 void znp_sim_connect(struct znp_sim *, unsigned period, unsigned known_devices);

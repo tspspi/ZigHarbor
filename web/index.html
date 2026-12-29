@@ -35,6 +35,10 @@
       </div>
     </section>
     <p id="message" role="status" hidden></p>
+    <section class="panel" id="pending-panel" hidden>
+      <h2>Pending devices</h2>
+      <div id="pending-devices" class="device-grid"></div>
+    </section>
     <section class="panel inventory">
       <div class="section-head">
         <h2>Devices</h2>
@@ -42,8 +46,12 @@
         <input id="filter" type="search" placeholder="Name, location or IEEE address">
       </div>
       <p class="empty" id="empty">Loading devices…</p>
-      <div id="devices"></div>
+      <div id="devices" class="device-grid"></div>
     </section>
+    <details class="panel" id="blocked-panel" hidden>
+      <summary>Rejected and removed devices</summary>
+      <div id="blocked-devices" class="device-grid"></div>
+    </details>
     <details class="panel maintenance">
       <summary>Coordinator and configuration</summary>
       <div class="summary maintenance-grid">
@@ -103,7 +111,10 @@
             <option value="0">Do not retain</option>
           </select>
         </label>
-        <button type="submit">Save settings</button>
+        <div class="actions">
+          <button type="submit">Save settings</button>
+          <button type="button" class="secondary" id="device-remove" hidden>Remove device</button>
+        </div>
       </form>
       <section class="trace">
         <div class="section-head">

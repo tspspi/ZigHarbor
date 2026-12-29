@@ -31,7 +31,7 @@ struct zh_app {
 };
 
 void zh_app_dispatch(void *, const struct zh_http_request *, struct zh_http_response *);
-void zh_app_observe(void *, struct zh_node *, bool changed);
+void zh_app_observe(void *, struct zh_node *, bool changed, bool low_warning);
 void zh_app_mqtt_tick(struct zh_app *);
 void zh_app_load_cleanup(struct zh_app *);
 int zh_app_queue_cleanup(struct zh_app *, const struct zh_mqtt_config *,

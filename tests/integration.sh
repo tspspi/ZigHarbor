@@ -156,7 +156,37 @@ assert_contains "$(rpc config-test-only '{"jsonrpc":"2.0","id":5,"method":"tools
 assert_contains "$("$bin/zigharborctl" -s "$sock" join-open)" '"state":"opening"'
 wait_response /api/v1/join-window '"state":"open"'
 wait_response "/api/v1/nodes/$node1" '"open":'
+wait_response "/api/v1/nodes/$node1" '"battery_percent":34.5'
 wait_response "/api/v1/nodes/$node2" '"motion":'
+wait_response "/api/v1/nodes/$node1" '"admission":"pending"'
+wait_response "/api/v1/nodes/$node2" '"admission":"pending"'
+if mosquitto_sub -h 127.0.0.1 -p "$mqtt_port" -t "$base/$node1/#" -C 1 -W 1 > "$work/pending-mqtt" 2>/dev/null; then
+    printf 'Pending device published to MQTT\n' >&2
+    exit 1
+fi
+for node in "$node1" "$node2"; do
+    assert_contains "$(curl -fsS -H 'Content-Type: application/json' --data '{"action":"accept"}' \
+        "$tcp/api/v1/nodes/$node/admission")" '"admission":"accepted"'
+done
+i=0
+until grep -q "$base/$node1/event" "$work/all-mqtt" && grep -q "$base/$node2/event" "$work/all-mqtt"; do
+    i=$((i + 1))
+    [ "$i" -lt 240 ]
+    sleep 0.1
+done
+for node in "$node1" "$node2"; do
+    i=0
+    until grep -Fq "$base/$node/low-battery " "$work/all-mqtt" &&
+        grep -F "$base/_daemon/low-battery " "$work/all-mqtt" | grep -Fq "\"ieee\":\"$node\""; do
+        i=$((i + 1))
+        [ "$i" -lt 100 ]
+        sleep 0.1
+    done
+    warning=$(awk -v topic="$base/$node/low-battery" '$1 == topic { sub(/^[^ ]+ /, ""); print; exit }' "$work/all-mqtt")
+    assert_contains "$warning" "\"ieee\":\"$node\""
+    assert_contains "$warning" '"low_battery":true'
+    grep -Fxq "$base/_daemon/low-battery $warning" "$work/all-mqtt"
+done
 join_window=$(curl -fsS --unix-socket "$sock" http://localhost/api/v1/join-window)
 deadline=$(printf '%s\n' "$join_window" | sed -n 's/.*"closes_at_ms":\([0-9][0-9]*\).*/\1/p')
 [ -n "$deadline" ]
@@ -416,4 +446,61 @@ wait_response /api/v1/status 'stored devices have no verified network identity'
 [ "$(curl -sS -m 3 -o "$work/restore-orphans" -w '%{http_code}' \
     -H 'Content-Type: application/json' --data-binary @"$work/restore.json" "$tcp/api/v1/restore")" = 409 ]
 [ ! -e "$work/empty-state/restore.pending.json" ]
+
+# Verify reject and remove are durable and that the accepted node's retained
+# snapshot is cleared when it is removed.
+stop_daemon
+sed "s|$work/empty-state|$work/admission-state|" "$work/config.json" > "$work/next.json"
+mv "$work/next.json" "$work/config.json"
+start_daemon
+wait_response /api/v1/status '"radio":"ready"'
+assert_contains "$("$bin/zigharborctl" -s "$sock" join-open)" '"state":"opening"'
+wait_response "/api/v1/nodes/$node2" '"admission":"pending"'
+wait_response "/api/v1/nodes/$node1" '"open":'
+[ "$(curl -sS -m 3 -o "$work/remove-without-confirm" -w '%{http_code}' \
+    -H 'Content-Type: application/json' --data '{"action":"reject"}' \
+    "$tcp/api/v1/nodes/$node2/admission")" = 400 ]
+assert_contains "$(curl -fsS -H 'Content-Type: application/json' --data '{"action":"reject","confirm":"REJECT"}' \
+    "$tcp/api/v1/nodes/$node2/admission")" '"admission":"rejected"'
+wait_response "/api/v1/nodes/$node2" '"leave":"confirmed"'
+assert_contains "$(curl -fsS -H 'Content-Type: application/json' --data '{"action":"accept"}' \
+    "$tcp/api/v1/nodes/$node1/admission")" '"admission":"accepted"'
+assert_contains "$(mosquitto_sub -h 127.0.0.1 -p "$mqtt_port" -t "$restored_base/$node1/state" -C 1 -W 4)" '"open":'
+assert_contains "$(curl -fsS -H 'Content-Type: application/json' --data '{"action":"remove","confirm":"REMOVE"}' \
+    "$tcp/api/v1/nodes/$node1/admission")" '"admission":"removed"'
+wait_response "/api/v1/nodes/$node1" '"leave":"confirmed"'
+# Leave confirmation is independent of the broker's PUBACK for cleanup.
+i=0
+while grep -Fq "$restored_base/$node1/state" "$work/admission-state/mqtt-cleanup.json"; do
+    i=$((i + 1))
+    [ "$i" -lt 100 ]
+    sleep 0.1
+done
+if mosquitto_sub -h 127.0.0.1 -p "$mqtt_port" -t "$restored_base/$node1/state" -C 1 -W 1 >/dev/null 2>&1; then
+    printf 'Removed device still has a retained MQTT snapshot\n' >&2
+    exit 1
+fi
+stop_daemon
+start_daemon
+wait_response /api/v1/status '"radio":"ready"'
+assert_contains "$("$bin/zigharborctl" -s "$sock" join-open)" '"state":"opening"'
+wait_response "/api/v1/nodes/$node1" '"admission":"removed"'
+wait_response "/api/v1/nodes/$node2" '"admission":"rejected"'
+[ "$(curl -sS -m 3 -o "$work/accept-removed" -w '%{http_code}' \
+    -H 'Content-Type: application/json' --data '{"action":"accept"}' \
+    "$tcp/api/v1/nodes/$node1/admission")" = 409 ]
+"$bin/zigharborctl" -s "$sock" join-close >/dev/null
+wait_response /api/v1/join-window '"state":"closed"'
+assert_contains "$(curl -fsS -H 'Content-Type: application/json' --data '{"action":"pair_again"}' \
+    "$tcp/api/v1/nodes/$node1/admission")" '"admission":"pair_again"'
+stop_daemon
+start_daemon
+wait_response /api/v1/status '"radio":"ready"'
+wait_response "/api/v1/nodes/$node1" '"admission":"pair_again"'
+"$bin/zigharborctl" -s "$sock" join-open >/dev/null
+wait_response "/api/v1/nodes/$node1" '"admission":"pending"'
+wait_response "/api/v1/nodes/$node1" '"profile":"contact"'
+assert_contains "$(curl -fsS -H 'Content-Type: application/json' --data '{"action":"accept"}' \
+    "$tcp/api/v1/nodes/$node1/admission")" '"admission":"accepted"'
+wait_response "/api/v1/nodes/$node2" '"admission":"rejected"'
 printf 'Host integration fixtures passed on %s\n' "$(uname -s)"

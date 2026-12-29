@@ -20,8 +20,10 @@ static void failure(struct zh_radio *radio, const char *reason)
     radio->network_wait_until = radio->next_probe = radio->endpoint_deadline = 0;
     radio->initialization_sent = radio->formation_sent = false;
     radio->form_step = 0;
+    radio->form_idle_placeholder = false;
     memset(radio->network_key, 0, sizeof(radio->network_key));
     radio->confirm_node = radio->enroll_node = NULL;
+    radio->leave_node = NULL;
     radio->outgoing_used = radio->outgoing_offset = 0;
     for (size_t i = 0; i < radio->registry->count; ++i) {
         radio->registry->nodes[i].joined = false;
@@ -201,9 +203,12 @@ static void network_reply(struct zh_radio *radio, const struct mt_frame *frame)
         return;
     }
 
-    if ((state != ZNP_DEV_HOLD && state != ZNP_DEV_INIT) ||
-        (radio->pan_id != 65535 && radio->pan_id != 0) ||
-        !empty_id(radio->extended_pan) || radio->registry->count || radio->registry->invalid) {
+    /* Some ZNP builds report the local IEEE address and 0xfffe before formation. */
+    radio->form_idle_placeholder = radio->pan_id == 0xfffe &&
+        !strcmp(radio->extended_pan, radio->ieee);
+    if ((state != ZNP_DEV_HOLD && state != ZNP_DEV_INIT) || radio->channel != 0 ||
+        (!radio->form_idle_placeholder && ((radio->pan_id != 65535 && radio->pan_id != 0) ||
+            !empty_id(radio->extended_pan))) || radio->registry->count || radio->registry->invalid) {
         network_mismatch(radio, "formation requires a blank coordinator and empty node store");
         return;
     }
@@ -263,18 +268,26 @@ static void bootstrap_reply(void *context, const struct mt_frame *frame)
             return;
         }
         break;
-    case ZH_RADIO_FORM_PREFLIGHT:
-        /* Verify coordinator role and no armed NV clear before any write. */
-        if (frame->length == 3 && !frame->data[0] &&
-            frame->data[1] == 1 && !frame->data[2]) {
-            if (++radio->form_step == 2) {
+    case ZH_RADIO_FORM_PREFLIGHT: {
+        /* Verify coordinator role and safe defaults before writing any NV items. */
+        static const uint8_t sizes[] = {1, 1, 2, 8};
+        unsigned step = radio->form_step;
+        size_t size = sizes[step];
+        const uint8_t *value = frame->data + 2;
+        if (frame->length == size + 2 && !frame->data[0] && frame->data[1] == size &&
+            (step < 2 ? !value[0] : step == 2 ? mt_get16(value) == 0xffff :
+                !memcmp(value, (uint8_t[8]){0}, 8))) {
+            if (++radio->form_step == (radio->form_idle_placeholder ? 4u : 2u)) {
                 radio->form_step = 0;
                 radio->stage = ZH_RADIO_FORM_NV;
             }
             return;
         }
-        network_mismatch(radio, "formation requires coordinator role and a clear startup-option byte");
+        network_mismatch(radio, step < 2 ?
+            "formation requires coordinator role and a clear startup-option byte" :
+            "idle radio has a configured PAN or APS extended PAN; formation refused");
         return;
+    }
     case ZH_RADIO_FORM_NV:
         if (success) {
             if (++radio->form_step == 7) {
@@ -398,11 +411,14 @@ static void bootstrap(struct zh_radio *radio)
             frame.data[0] = ZNP_BDB_INITIALIZE;
         }
         break;
-    case ZH_RADIO_FORM_PREFLIGHT:
+    case ZH_RADIO_FORM_PREFLIGHT: {
+        static const uint16_t ids[] = {ZNP_NV_LOGICAL_TYPE, ZNP_NV_STARTUP_OPTION,
+            ZNP_NV_PAN_ID, ZNP_NV_APS_EXTENDED_PAN};
         frame.cmd1 = ZNP_OSAL_NV_READ;
         frame.length = 3;
-        mt_put16(frame.data, radio->form_step ? ZNP_NV_STARTUP_OPTION : ZNP_NV_LOGICAL_TYPE);
+        mt_put16(frame.data, ids[radio->form_step]);
         break;
+    }
     case ZH_RADIO_FORM_NV:
         formation_nv(radio, &frame);
         break;
@@ -528,6 +544,38 @@ static void generic_reply(void *context, const struct mt_frame *frame)
     }
 }
 
+static void leave_reply(void *context, const struct mt_frame *frame)
+{
+    struct zh_radio *radio = context;
+    if (!frame || frame->length != 1 || frame->data[0])
+        radio->leave_node = NULL;
+}
+
+static void request_leave(struct zh_radio *radio, struct zh_node *node)
+{
+    struct mt_frame leave = {.cmd0 = MT_SREQ | ZNP_ZDO, .cmd1 = ZNP_LEAVE, .length = 11};
+    mt_put16(leave.data, node->short_address);
+    zh_ieee_encode(leave.data + 2, node->ieee);
+    /* The final option byte leaves rejoin and removal of children disabled. */
+    node->leave_after = radio->now + 30000;
+    if (request(radio, &leave, leave_reply)) {
+        radio->leave_node = node;
+        radio->leave_address = node->short_address;
+        radio->leave_deadline = radio->now + 10000;
+    }
+}
+
+static void leave_confirmed(struct zh_radio *radio, struct zh_node *node)
+{
+    node->joined = false;
+    if (zh_node_blocked(node)) {
+        node->leave_confirmed = true;
+        node->dirty = true;
+    }
+    if (radio->leave_node == node)
+        radio->leave_node = NULL;
+}
+
 static int zcl_send(struct zh_radio *radio, struct zh_node *node, uint16_t cluster,
     const uint8_t *zcl, size_t size)
 {
@@ -604,7 +652,7 @@ static void zdo_interview(struct zh_radio *radio, const struct mt_frame *frame)
     if (frame->data[2] || mt_get16(frame->data + 3) != radio->waiting_address)
         return;
     struct zh_node *node = zh_node_address(radio->registry, radio->waiting_address);
-    if (!node)
+    if (!node || zh_node_blocked(node))
         return;
     zh_node_trace(node, false, radio->wall_ms, 0, frame->cmd1, frame->data, frame->length);
     if (frame->cmd1 == ZNP_ACTIVE_EP_RSP) {
@@ -656,31 +704,95 @@ static void zdo_interview(struct zh_radio *radio, const struct mt_frame *frame)
 static void observe(struct zh_radio *radio, struct zh_node *node, bool value,
     bool tamper, bool low_battery)
 {
+    bool was_low = zh_node_low_battery(node);
     bool changed = !node->has_state || node->value != value ||
-        node->tamper != tamper || node->low_battery != low_battery;
+        node->tamper != tamper;
     node->has_state = true;
     node->value = value;
     node->tamper = tamper;
     node->low_battery = low_battery;
     node->observed_ms = radio->wall_ms;
     node->dirty = node->publish = true;
+    bool low = zh_node_low_battery(node);
     if (radio->observation)
-        radio->observation(radio->context, node, changed);
+        radio->observation(radio->context, node, changed || low != was_low, low && !was_low);
+}
+
+static size_t report_width(uint8_t type)
+{
+    if ((type >= 0x08 && type <= 0x0f) || (type >= 0x18 && type <= 0x2f))
+        return (type & 7) + 1;
+    if (type == 0x10 || type == 0x30)
+        return 1;
+    if (type == 0x31)
+        return 2;
+    return 0;
+}
+
+static void power_report(struct zh_radio *radio, struct zh_node *node, const uint8_t *zcl,
+    size_t length)
+{
+    size_t header = zcl[0] & 4 ? 5 : 3;
+    if (length < header || (zcl[0] & 0x0b) != 8 || zcl[header - 1] != 0x0a)
+        return;
+    int half_percent = node->battery_half_percent, decivolts = node->battery_decivolts;
+    bool alarm = node->power_low_battery, recognized = false;
+    for (size_t offset = header; offset < length;) {
+        if (length - offset < 3)
+            return;
+        uint16_t attribute = mt_get16(zcl + offset);
+        uint8_t type = zcl[offset + 2];
+        size_t width = report_width(type);
+        offset += 3;
+        if (!width || width > length - offset)
+            return;
+        const uint8_t *value = zcl + offset;
+        if (type == 0x20 && attribute == 0x0020) {
+            decivolts = value[0] == 255 ? -1 : value[0];
+            recognized = true;
+        } else if (type == 0x20 && attribute == 0x0021 && (value[0] <= 200 || value[0] == 255)) {
+            half_percent = value[0] == 255 ? -1 : value[0];
+            recognized = true;
+        } else if (type == 0x1b && attribute == 0x003e) {
+            /* Four threshold bits for each of the three defined battery sources. */
+            alarm = (value[0] & 0x0f) || (value[1] & 0x3c) || (value[2] & 0xf0);
+            recognized = true;
+        }
+        offset += width;
+    }
+    if (!recognized)
+        return;
+    bool was_low = zh_node_low_battery(node);
+    node->battery_half_percent = half_percent;
+    node->battery_decivolts = decivolts;
+    node->power_low_battery = alarm;
+    node->battery_observed_ms = radio->wall_ms;
+    node->dirty = node->publish = true;
+    bool low = zh_node_low_battery(node);
+    if (radio->observation && low != was_low)
+        radio->observation(radio->context, node, true, low);
 }
 
 static void af_incoming(struct zh_radio *radio, const struct mt_frame *frame)
 {
-    if (frame->length < 20 || frame->length != (size_t)frame->data[16] + 17 ||
-        frame->data[7] != ZH_ENDPOINT)
+    if (frame->length < 20 || frame->data[16] < 3 || frame->data[7] != ZH_ENDPOINT)
+        return;
+    size_t payload_end = 17 + (size_t)frame->data[16];
+    /* ZNP build 20210708 appends a three-byte trailer outside the ZCL length. */
+    if (frame->length != payload_end && frame->length != payload_end + 3)
         return;
     struct zh_node *node = zh_node_address(radio->registry, mt_get16(frame->data + 4));
-    if (!node)
+    if (!node || zh_node_blocked(node))
         return;
     node->last_seen_ms = radio->wall_ms;
     uint16_t cluster = mt_get16(frame->data + 2);
     const uint8_t *zcl = frame->data + 17;
     size_t length = frame->data[16];
     zh_node_trace(node, false, radio->wall_ms, frame->data[6], cluster, zcl, length);
+    if (cluster == ZH_POWER) {
+        power_report(radio, node, zcl, length);
+        return;
+    }
     if (node->endpoint != frame->data[6] || node->cluster != cluster || (zcl[0] & 0x0c) != 8)
         return;
     uint8_t kind = zcl[0] & 3;
@@ -760,15 +872,30 @@ static void indication(void *context, const struct mt_frame *frame)
             char ieee[17];
             zh_ieee_format(ieee, frame->data + 4);
             uint16_t address = mt_get16(frame->data + 2);
+            struct zh_node *known = zh_node_find(radio->registry, ieee);
             if (!address || address >= 0xfff8 ||
-                (radio->join_state != ZH_JOIN_OPEN && !zh_node_find(radio->registry, ieee)))
+                (radio->join_state != ZH_JOIN_OPEN && (!known || known->admission == ZH_PAIR_AGAIN)))
                 return;
             struct zh_node *node = zh_node_join(radio->registry, ieee, address,
                 radio->config.simulated);
             if (node) {
+                if (radio->leave_node == node && radio->leave_address != address)
+                    radio->leave_node = NULL;
                 node->last_seen_ms = radio->wall_ms;
                 node->dirty = true;
             }
+        } else if (frame->cmd1 == ZNP_LEAVE_RSP && frame->length == 3 && radio->leave_node &&
+            mt_get16(frame->data) == radio->leave_address) {
+            struct zh_node *node = radio->leave_node;
+            radio->leave_node = NULL;
+            if (!frame->data[2] && zh_node_address(radio->registry, radio->leave_address) == node)
+                leave_confirmed(radio, node);
+        } else if (frame->cmd1 == ZNP_LEAVE_IND && frame->length == 13 && !frame->data[12]) {
+            char ieee[17];
+            zh_ieee_format(ieee, frame->data + 2);
+            struct zh_node *node = zh_node_find(radio->registry, ieee);
+            if (node && node->short_address == mt_get16(frame->data))
+                leave_confirmed(radio, node);
         } else if (frame->cmd1 == ZNP_ACTIVE_EP_RSP || frame->cmd1 == ZNP_SIMPLE_DESC_RSP) {
             zdo_interview(radio, frame);
         }
@@ -778,7 +905,7 @@ static void indication(void *context, const struct mt_frame *frame)
         else if (frame->cmd1 == ZNP_AF_CONFIRM && frame->length == 3 &&
             frame->data[1] == ZH_ENDPOINT && radio->confirm_node &&
             frame->data[2] == radio->enroll_transaction) {
-            if (!frame->data[0]) {
+            if (!frame->data[0] && !zh_node_blocked(radio->confirm_node)) {
                 radio->confirm_node->interview = ZH_READY;
                 radio->confirm_node->dirty = true;
             }
@@ -815,7 +942,7 @@ static void drive_serial(struct zh_radio *radio)
 }
 
 void zh_radio_init(struct zh_radio *radio, const struct zh_serial_config *cfg,
-    struct zh_registry *registry, void (*observation)(void *, struct zh_node *, bool),
+    struct zh_registry *registry, void (*observation)(void *, struct zh_node *, bool, bool),
     void *context)
 {
     memset(radio, 0, sizeof(*radio));
@@ -845,8 +972,10 @@ void zh_radio_tick(struct zh_radio *radio, uint64_t now, int64_t wall)
         if (now < radio->next_open)
             return;
         if (radio->config.simulated) {
-            unsigned known = zh_node_find(radio->registry, "00124b0000000001") ? 1u : 0u;
-            if (zh_node_find(radio->registry, "00124b0000000002"))
+            const struct zh_node *contact = zh_node_find(radio->registry, "00124b0000000001");
+            const struct zh_node *motion = zh_node_find(radio->registry, "00124b0000000002");
+            unsigned known = contact && contact->admission != ZH_PAIR_AGAIN && !contact->leave_confirmed ? 1u : 0u;
+            if (motion && motion->admission != ZH_PAIR_AGAIN && !motion->leave_confirmed)
                 known |= 2u;
             znp_sim_connect(&radio->simulator, (unsigned)radio->config.simulation_period_ms, known);
         } else {
@@ -904,12 +1033,15 @@ void zh_radio_tick(struct zh_radio *radio, uint64_t now, int64_t wall)
         return;
     if (radio->waiting_until)
         radio->waiting_until = 0;
+    if (radio->leave_node && now >= radio->leave_deadline)
+        radio->leave_node = NULL;
     if (radio->enroll_node) {
         struct zh_node *node = radio->enroll_node;
         radio->enroll_node = NULL;
         unsigned zone = (unsigned)(node - radio->registry->nodes);
         uint8_t response[] = {0x11, radio->enroll_sequence, 0, 0, (uint8_t)zone};
-        int transaction = zcl_send(radio, node, ZH_IAS, response, sizeof(response));
+        int transaction = zh_node_blocked(node) ? -1 :
+            zcl_send(radio, node, ZH_IAS, response, sizeof(response));
         if (transaction >= 0) {
             radio->confirm_node = node;
             radio->enroll_transaction = (uint8_t)transaction;
@@ -919,7 +1051,14 @@ void zh_radio_tick(struct zh_radio *radio, uint64_t now, int64_t wall)
     for (size_t i = 0; i < radio->registry->count; ++i) {
         size_t index = radio->next_node++ % radio->registry->count;
         struct zh_node *node = &radio->registry->nodes[index];
-        if (node->joined && node->interview != ZH_READY && now >= node->interview_after) {
+        if (!node->joined)
+            continue;
+        if (zh_node_blocked(node)) {
+            if (!radio->leave_node && now >= node->leave_after) {
+                request_leave(radio, node);
+                return;
+            }
+        } else if (node->interview != ZH_READY && now >= node->interview_after) {
             interview_request(radio, node);
             return;
         }

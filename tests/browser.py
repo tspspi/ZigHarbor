@@ -108,6 +108,16 @@ def exercise_dashboard(site, driver, folder, chrome, binaries, http_port):
         wait_until("the commissioning button", lambda: js(
             'return document.querySelector("#join-open").disabled === false'))
         js('document.querySelector("#join-open").click()')
+        wait_until("both pending devices", lambda: js(
+            'return document.querySelectorAll("#pending-devices .device").length === 2'))
+        js('setTimeout(() => document.querySelector("#pending-devices [data-admission=reject]").click(), 0)')
+        wait_until("reject confirmation", lambda: "REJECT" in wd(session + "/alert/text"))
+        wd(session + "/alert/dismiss", {})
+        assert js('return document.querySelectorAll("#pending-devices .device").length') == 2
+        js('document.querySelector("#pending-devices [data-admission=accept]").click()')
+        wait_until("one accepted device", lambda: js(
+            'return document.querySelectorAll("#devices .device").length === 1'))
+        js('document.querySelector("#pending-devices [data-admission=accept]").click()')
         wait_until("the dashboard deadline and both sensor readings", lambda: js("""
             const cards = document.querySelectorAll(".device strong");
             return !document.querySelector("#join-deadline").hidden &&
@@ -117,6 +127,8 @@ def exercise_dashboard(site, driver, folder, chrome, binaries, http_port):
         """))
         deadline = js('return Date.parse(document.querySelector("#join-deadline time").dateTime)')
         assert_join("open", deadline)
+        wait_until("reported battery percentage and voltage", lambda: js(
+            'return document.querySelector("#devices .battery")?.textContent.includes("34.5% · 3.0 V")'))
 
         js('document.querySelector(".device button").click()')
         js('document.querySelector("[name=location]").value = "North entry";'
@@ -165,6 +177,22 @@ def exercise_dashboard(site, driver, folder, chrome, binaries, http_port):
             return document.querySelector("#restore-feedback").textContent === "Configuration restored" &&
                 document.querySelector("#devices").textContent.includes("North entry");
         """))
+        js('document.querySelector("#devices .device button").click()')
+        js('setTimeout(() => document.querySelector("#device-remove").click(), 0)')
+        wait_until("remove confirmation", lambda: "REMOVE" in wd(session + "/alert/text"))
+        wd(session + "/alert/accept", {})
+        wait_until("removed device shown in history", lambda: js("""
+            return !document.querySelector("#blocked-panel").hidden &&
+                document.querySelector("#blocked-devices").textContent.includes("Removed") &&
+                document.querySelectorAll("#devices .device").length === 1;
+        """))
+        js('document.querySelector("#blocked-panel").open = true;'
+           'document.querySelector("#blocked-devices [data-admission=pair_again]").click()')
+        wait_until("device allowed to pair again", lambda: js(
+            'return document.querySelector("#blocked-devices").textContent.includes("Ready to pair again")'))
+        js('document.querySelector("#join-open").click()')
+        wait_until("returning device pending again", lambda: js(
+            'return document.querySelector("#pending-devices").textContent.includes("00124b0000000001")'))
     finally:
         with contextlib.suppress(OSError):
             wd(session, method="DELETE")

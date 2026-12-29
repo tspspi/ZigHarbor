@@ -32,21 +32,24 @@ struct zh_radio {
     uint64_t waiting_until, network_wait_until, next_probe, endpoint_deadline;
     unsigned form_step, firmware_product;
     uint32_t firmware_build;
-    bool initialization_sent, formation_sent;
+    bool initialization_sent, formation_sent, form_idle_placeholder;
     uint8_t network_key[16];
     uint8_t ieee_bytes[8];
     char ieee[17], extended_pan[17], version[48], error[128];
     struct zh_node *enroll_node;
     uint8_t enroll_sequence, enroll_transaction;
     struct zh_node *confirm_node;
+    struct zh_node *leave_node;
+    uint64_t leave_deadline;
+    uint16_t leave_address;
     uint8_t outgoing[MT_MAX_FRAME];
     size_t outgoing_used, outgoing_offset;
-    void (*observation)(void *, struct zh_node *, bool changed);
+    void (*observation)(void *, struct zh_node *, bool changed, bool low_warning);
     void *context;
 };
 
 void zh_radio_init(struct zh_radio *, const struct zh_serial_config *, struct zh_registry *,
-    void (*observation)(void *, struct zh_node *, bool), void *);
+    void (*observation)(void *, struct zh_node *, bool, bool), void *);
 void zh_radio_close(struct zh_radio *);
 void zh_radio_tick(struct zh_radio *, uint64_t, int64_t);
 int zh_radio_network_action(struct zh_radio *, const struct zh_network_config *);

@@ -17,6 +17,8 @@ const char *zh_profile_name(enum zh_profile profile)
     }
 }
 
+static const char *const admission_names[] = {"accepted", "pending", "rejected", "removed", "pair_again"};
+
 static int overlaps(const char *first, const char *second)
 {
     size_t a = strlen(first), b = strlen(second);
@@ -79,17 +81,26 @@ struct zh_node *zh_node_join(struct zh_registry *registry, const char *ieee,
         strcpy(node->ieee, ieee);
         strcpy(node->topic, ieee);
         node->retain_state = -1;
+        node->battery_half_percent = node->battery_decivolts = -1;
+        node->admission = ZH_PENDING;
         node->simulated = simulated;
         node->dirty = true;
     } else if (node->simulated != simulated) {
         return NULL;
     }
+    if (node->admission == ZH_PAIR_AGAIN)
+        node->admission = ZH_PENDING;
     struct zh_node *previous = zh_node_address(registry, address);
     if (previous && previous != node)
         previous->joined = false;
     bool reinterview = !node->joined || node->short_address != address;
     node->short_address = address;
     node->joined = true;
+    if (zh_node_blocked(node)) {
+        node->leave_confirmed = false;
+        node->leave_after = 0;
+        return node;
+    }
     if (reinterview) {
         node->interview = ZH_DISCOVERED;
         node->interview_after = 0;
@@ -114,15 +125,18 @@ int zh_node_decode(const cJSON *root, struct zh_node *node)
     static const char *const keys[] = {
         "version", "ieee", "label", "location", "device_topic", "retain_state",
         "profile", "endpoint", "cluster", "simulated", "has_state", "value", "low_battery",
-        "tamper", "observed_ms", "last_seen_ms", NULL
+        "tamper", "observed_ms", "last_seen_ms", "admission", "leave_confirmed",
+        "battery_half_percent", "battery_decivolts", "battery_observed_ms", "power_low_battery", NULL
     };
     if (!zh_json_keys(root, keys))
         return 0;
     memset(node, 0, sizeof(*node));
     node->retain_state = -1;
+    node->battery_half_percent = node->battery_decivolts = -1;
     int version = 0, simulated = 0, has_state = 0;
     int value = 0, low_battery = 0, tamper = 0, endpoint = 0, cluster = 0;
-    char profile[24] = "";
+    char profile[24] = "", admission[16] = "accepted";
+    int leave_confirmed = 0, power_low_battery = 0;
     int ok = zh_json_int(root, "version", &version, 1, 1) && version == 1 &&
         zh_json_string(root, "ieee", node->ieee, sizeof(node->ieee)) &&
         zh_ieee_string(node->ieee) &&
@@ -131,6 +145,13 @@ int zh_node_decode(const cJSON *root, struct zh_node *node)
         zh_json_string(root, "device_topic", node->topic, sizeof(node->topic)) &&
         zh_topic_path(node->topic) &&
         zh_json_string(root, "profile", profile, sizeof(profile)) &&
+        zh_json_string(root, "admission", admission, sizeof(admission)) &&
+        zh_json_bool(root, "leave_confirmed", &leave_confirmed) &&
+        zh_json_bool(root, "power_low_battery", &power_low_battery) &&
+        zh_json_int(root, "battery_half_percent", &node->battery_half_percent, -1, 200) &&
+        zh_json_int(root, "battery_decivolts", &node->battery_decivolts, -1, 254) &&
+        (!zh_field(root, "battery_observed_ms") ||
+            timestamp(root, "battery_observed_ms", &node->battery_observed_ms)) &&
         zh_json_int(root, "endpoint", &endpoint, 0, 240) &&
         zh_json_int(root, "cluster", &cluster, 0, 65535) &&
         zh_json_int(root, "retain_state", &node->retain_state, -1, 1) &&
@@ -147,12 +168,26 @@ int zh_node_decode(const cJSON *root, struct zh_node *node)
         node->profile = ZH_MOTION;
     else if (strcmp(profile, "unknown"))
         ok = 0;
+    if (!strcmp(admission, "pending"))
+        node->admission = ZH_PENDING;
+    else if (!strcmp(admission, "rejected"))
+        node->admission = ZH_REJECTED;
+    else if (!strcmp(admission, "removed"))
+        node->admission = ZH_REMOVED;
+    else if (!strcmp(admission, "pair_again"))
+        node->admission = ZH_PAIR_AGAIN;
+    else if (strcmp(admission, "accepted"))
+        ok = 0;
+    node->leave_confirmed = leave_confirmed;
+    if (node->leave_confirmed && !zh_node_blocked(node))
+        ok = 0;
     node->simulated = simulated;
     node->endpoint = (uint8_t)endpoint;
     node->cluster = (uint16_t)cluster;
     node->has_state = has_state;
     node->value = value;
     node->low_battery = low_battery;
+    node->power_low_battery = power_low_battery;
     node->tamper = tamper;
     if (has_state && (!node->observed_ms || node->profile == ZH_UNKNOWN))
         ok = 0;
@@ -256,6 +291,12 @@ cJSON *zh_node_record(const struct zh_node *node)
         cJSON_AddStringToObject(root, "location", node->location) &&
         cJSON_AddStringToObject(root, "device_topic", node->topic) &&
         cJSON_AddStringToObject(root, "profile", zh_profile_name(node->profile)) &&
+        cJSON_AddStringToObject(root, "admission", admission_names[node->admission]) &&
+        cJSON_AddBoolToObject(root, "leave_confirmed", node->leave_confirmed) &&
+        cJSON_AddBoolToObject(root, "power_low_battery", node->power_low_battery) &&
+        cJSON_AddNumberToObject(root, "battery_half_percent", node->battery_half_percent) &&
+        cJSON_AddNumberToObject(root, "battery_decivolts", node->battery_decivolts) &&
+        cJSON_AddNumberToObject(root, "battery_observed_ms", (double)node->battery_observed_ms) &&
         cJSON_AddNumberToObject(root, "endpoint", node->endpoint) &&
         cJSON_AddNumberToObject(root, "cluster", node->cluster) &&
         cJSON_AddNumberToObject(root, "retain_state", node->retain_state) &&
@@ -313,8 +354,16 @@ cJSON *zh_state_json(const struct zh_node *node, int64_t now_ms)
         ok = cJSON_AddBoolToObject(root, node->profile == ZH_CONTACT ? "open" : "motion",
                 node->value) &&
             cJSON_AddNumberToObject(root, "observed_ms", (double)node->observed_ms) &&
-            cJSON_AddBoolToObject(root, "tamper", node->tamper) &&
-            cJSON_AddBoolToObject(root, "low_battery", node->low_battery);
+            cJSON_AddBoolToObject(root, "tamper", node->tamper);
+    if (ok && (node->has_state || node->battery_observed_ms))
+        ok = cJSON_AddBoolToObject(root, "low_battery", zh_node_low_battery(node)) != NULL;
+    if (ok && node->battery_observed_ms) {
+        ok = cJSON_AddNumberToObject(root, "battery_observed_ms", (double)node->battery_observed_ms) &&
+            (node->battery_half_percent < 0 ||
+                cJSON_AddNumberToObject(root, "battery_percent", node->battery_half_percent / 2.0)) &&
+            (node->battery_decivolts < 0 ||
+                cJSON_AddNumberToObject(root, "battery_voltage_v", node->battery_decivolts / 10.0));
+    }
     if (!ok) {
         cJSON_Delete(root);
         return NULL;
@@ -335,6 +384,9 @@ cJSON *zh_node_json(const struct zh_node *node, int64_t now_ms)
         !cJSON_AddStringToObject(root, "location", node->location) ||
         !cJSON_AddStringToObject(root, "device_topic", node->topic) ||
         !cJSON_AddStringToObject(root, "interview", interview[node->interview]) ||
+        !cJSON_AddStringToObject(root, "admission", admission_names[node->admission]) ||
+        !cJSON_AddStringToObject(root, "leave", !zh_node_blocked(node) ? "none" :
+            node->leave_confirmed ? "confirmed" : "pending") ||
         !cJSON_AddNumberToObject(root, "endpoint", node->endpoint) ||
         !cJSON_AddNumberToObject(root, "retain_state", node->retain_state) ||
         !cJSON_AddNumberToObject(root, "last_seen_ms", (double)node->last_seen_ms) ||

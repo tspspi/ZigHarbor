@@ -53,7 +53,13 @@ static void incoming(struct znp_sim *sim, unsigned index, uint16_t cluster,
     message[15] = sim->sequence++;
     message[16] = (uint8_t)size;
     memcpy(message + 17, zcl, size);
-    enqueue(sim, MT_AREQ | ZNP_AF, ZNP_AF_INCOMING, message, size + 17);
+    size_t length = size + 17;
+    if (sim->incoming_trailer) {
+        mt_put16(message + length, (uint16_t)(0x1001 + index));
+        message[length + 2] = 29;
+        length += 3;
+    }
+    enqueue(sim, MT_AREQ | ZNP_AF, ZNP_AF_INCOMING, message, length);
 }
 
 static void zdo(struct znp_sim *sim, const struct mt_frame *request)
@@ -64,7 +70,10 @@ static void zdo(struct znp_sim *sim, const struct mt_frame *request)
         uint8_t network[24] = {0};
         network[2] = sim->network_active ? ZNP_DEV_COORD : ZNP_DEV_INIT;
         bool identity_ready = sim->network_active && sim->now >= sim->identity_ready_at;
-        mt_put16(network + 3, identity_ready ? sim->pan_id : 65535);
+        bool placeholder = !sim->network_saved && sim->idle_ieee_placeholder;
+        mt_put16(network + 3, identity_ready ? sim->pan_id : placeholder ? 65534 : 65535);
+        if (placeholder)
+            memcpy(network + 7, coordinator, 8);
         if (identity_ready) {
             memcpy(network + 7, sim->extended_pan, 8);
             network[23] = (uint8_t)sim->channel;
@@ -90,6 +99,25 @@ static void zdo(struct znp_sim *sim, const struct mt_frame *request)
                 if (sim->joined & (1u << i))
                     announce(sim, i);
             sim->announce_again = false;
+        }
+        return;
+    }
+    if (cmd == ZNP_LEAVE && request->length == 11) {
+        int index = device_index(mt_get16(request->data));
+        if (index < 0 || !(sim->joined & (1u << index)) ||
+            memcmp(request->data + 2, devices[index], 8) || request->data[10]) {
+            status = 2;
+        } else {
+            sim->joined &= ~(1u << index);
+            if (index)
+                sim->configured = 0;
+            else
+                sim->enrolled = 0;
+        }
+        enqueue(sim, MT_SRSP | ZNP_ZDO, cmd, &status, 1);
+        if (!status) {
+            uint8_t response[3] = {request->data[0], request->data[1], 0};
+            enqueue(sim, MT_AREQ | ZNP_ZDO, ZNP_LEAVE_RSP, response, sizeof(response));
         }
         return;
     }
@@ -269,12 +297,20 @@ static void receive(void *context, const struct mt_frame *request)
             enqueue(sim, MT_SRSP | ZNP_SYS, request->cmd1, coordinator, sizeof(coordinator));
         else if (request->cmd1 == ZNP_OSAL_NV_READ && request->length == 3) {
             uint16_t id = mt_get16(request->data);
-            uint8_t reply[] = {2, 0, 0};
+            uint8_t reply[10] = {2, 0};
             if (id == ZNP_NV_LOGICAL_TYPE || id == ZNP_NV_STARTUP_OPTION) {
                 reply[0] = 0;
                 reply[1] = 1;
+            } else if (id == ZNP_NV_PAN_ID) {
+                reply[0] = 0;
+                reply[1] = 2;
+                mt_put16(reply + 2, sim->configured_pan_id ? sim->configured_pan_id : 0xffff);
+            } else if (id == ZNP_NV_APS_EXTENDED_PAN) {
+                reply[0] = 0;
+                reply[1] = 8;
+                memcpy(reply + 2, sim->aps_pan, 8);
             }
-            enqueue(sim, MT_SRSP | ZNP_SYS, request->cmd1, reply, sizeof(reply));
+            enqueue(sim, MT_SRSP | ZNP_SYS, request->cmd1, reply, (size_t)reply[1] + 2);
         } else if (request->cmd1 == ZNP_OSAL_NV_WRITE) {
             uint8_t status = nv_write(sim, request) ? 0 : 2;
             enqueue(sim, MT_SRSP | ZNP_SYS, request->cmd1, &status, 1);
@@ -345,13 +381,26 @@ void znp_sim_tick(struct znp_sim *sim, uint64_t now)
     if (sim->enrolled && now >= sim->next_report[0]) {
         sim->next_report[0] = now + sim->period;
         ++sim->cycle[0];
-        uint8_t zcl[] = {0x19, sim->sequence++, 0, (uint8_t)(sim->cycle[0] & 1), 0, 0, 1, 0, 0};
+        uint8_t zone_status = (uint8_t)(sim->cycle[0] & 1);
+        if (sim->cycle[0] == 2)
+            zone_status |= 8;
+        uint8_t zcl[] = {0x19, sim->sequence++, 0, zone_status, 0, 0, 1, 0, 0};
         incoming(sim, 0, ZH_IAS, zcl, sizeof(zcl));
+        if (sim->cycle[0] <= 2) {
+            uint8_t battery[] = {0x18, sim->sequence++, 0x0a, 0x20, 0, 0x20, 30,
+                0x21, 0, 0x20, 69};
+            incoming(sim, 0, ZH_POWER, battery, sizeof(battery));
+        }
     }
     if (sim->configured && now >= sim->next_report[1]) {
         sim->next_report[1] = now + sim->period;
         ++sim->cycle[1];
         uint8_t zcl[] = {0x18, sim->sequence++, 0x0a, 0, 0, 0x18, (uint8_t)(sim->cycle[1] & 1)};
         incoming(sim, 1, ZH_OCCUPANCY, zcl, sizeof(zcl));
+        if (sim->cycle[1] == 2 || sim->cycle[1] == 3) {
+            uint8_t battery[] = {0x18, sim->sequence++, 0x0a, 0x3e, 0, 0x1b,
+                (uint8_t)(sim->cycle[1] == 2), 0, 0, 0};
+            incoming(sim, 1, ZH_POWER, battery, sizeof(battery));
+        }
     }
 }

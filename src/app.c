@@ -70,7 +70,8 @@ int zh_app_save_cleanup(struct zh_app *app)
 int zh_app_queue_cleanup(struct zh_app *app, const struct zh_mqtt_config *cfg,
     const struct zh_node *old)
 {
-    if (!cfg->host[0] || !retained(cfg, old) || !old->has_state)
+    if (!cfg->host[0] || old->admission != ZH_ACCEPTED || !retained(cfg, old) ||
+        (!old->has_state && !old->battery_observed_ms))
         return 1;
     char topic[sizeof(app->retained_cleanup[0].topic)];
     if (!make_topic(topic, sizeof(topic), cfg, old, "state"))
@@ -90,11 +91,33 @@ int zh_app_queue_cleanup(struct zh_app *app, const struct zh_mqtt_config *cfg,
     return 1;
 }
 
-void zh_app_observe(void *context, struct zh_node *node, bool changed)
+static void publish_low_battery(struct zh_app *app, const struct zh_node *node)
+{
+    cJSON *message = zh_state_json(node, app->wall_ms);
+    char *payload = NULL;
+    if (message && cJSON_AddStringToObject(message, "event", "low_battery") &&
+        cJSON_AddStringToObject(message, "ieee", node->ieee) &&
+        cJSON_AddStringToObject(message, "device_topic", node->topic) &&
+        cJSON_AddNumberToObject(message, "event_ms", (double)app->wall_ms))
+        payload = cJSON_PrintUnformatted(message);
+    if (payload) {
+        char device[2 * ZH_TOPIC + 32], global[ZH_TOPIC + sizeof("/_daemon/low-battery")];
+        if (make_topic(device, sizeof(device), &app->config.mqtt, node, "low-battery"))
+            zh_mqtt_publish(app->mqtt, device, payload, 0, false);
+        snprintf(global, sizeof(global), "%s/_daemon/low-battery", app->config.mqtt.base_topic);
+        zh_mqtt_publish(app->mqtt, global, payload, 0, false);
+    }
+    cJSON_free(payload);
+    cJSON_Delete(message);
+}
+
+void zh_app_observe(void *context, struct zh_node *node, bool changed, bool low_warning)
 {
     struct zh_app *app = context;
-    if (!changed || !zh_mqtt_status(app->mqtt).online)
+    if (!changed || node->admission != ZH_ACCEPTED || !zh_mqtt_status(app->mqtt).online)
         return;
+    if (low_warning)
+        publish_low_battery(app, node);
     char topic[2 * ZH_TOPIC + 32];
     cJSON *state = zh_state_json(node, app->wall_ms);
     char *payload = state ? cJSON_PrintUnformatted(state) : NULL;
@@ -137,7 +160,8 @@ void zh_app_mqtt_tick(struct zh_app *app)
     }
     for (size_t i = 0; i < app->registry.count; ++i) {
         struct zh_node *node = &app->registry.nodes[i];
-        if (!node->has_state || !node->publish)
+        if (node->admission != ZH_ACCEPTED || (!node->has_state && !node->battery_observed_ms) ||
+            !node->publish)
             continue;
         char topic[2 * ZH_TOPIC + 32];
         cJSON *state = zh_state_json(node, app->wall_ms);
@@ -203,6 +227,8 @@ static cJSON *status_json(const struct zh_app *app)
         !cJSON_AddNumberToObject(result, "channel", app->radio.channel) ||
         !cJSON_AddBoolToObject(result, "simulated", app->config.serial.simulated) ||
         !cJSON_AddNumberToObject(result, "nodes", (double)app->registry.count) ||
+        !cJSON_AddBoolToObject(result, "device_admission", true) ||
+        !cJSON_AddBoolToObject(result, "device_pair_again", true) ||
         !cJSON_AddNumberToObject(result, "invalid_node_files", (double)app->registry.invalid) ||
         !cJSON_AddBoolToObject(result, "storage_error", app->registry.storage_error) ||
         !cJSON_AddStringToObject(result, "reload_error", app->reload_error) ||
@@ -260,6 +286,8 @@ static cJSON *configuration(const struct zh_app *app)
 
 static unsigned update_node(struct zh_app *app, struct zh_node *node, const cJSON *patch)
 {
+    if (zh_node_blocked(node))
+        return 409;
     static const char *const keys[] = {"ieee", "label", "location", "device_topic", "retain_state", NULL};
     struct zh_node next = *node;
     if (!zh_json_keys(patch, keys) ||
@@ -282,6 +310,61 @@ static unsigned update_node(struct zh_app *app, struct zh_node *node, const cJSO
     next.dirty = false;
     next.publish = true;
     *node = next;
+    return 200;
+}
+
+static unsigned update_admission(struct zh_app *app, struct zh_node *node, const cJSON *body)
+{
+    static const char *const keys[] = {"action", "confirm", NULL};
+    char action[12] = "", confirm[12] = "";
+    if (!zh_json_keys(body, keys) || !zh_json_string(body, "action", action, sizeof(action)) ||
+        !zh_json_string(body, "confirm", confirm, sizeof(confirm)))
+        return 400;
+
+    struct zh_node next = *node;
+    enum zh_admission required = ZH_PENDING;
+    if (!strcmp(action, "accept") && !confirm[0]) {
+        next.admission = ZH_ACCEPTED;
+    } else if (!strcmp(action, "reject") && !strcmp(confirm, "REJECT")) {
+        next.admission = ZH_REJECTED;
+    } else if (!strcmp(action, "remove") && !strcmp(confirm, "REMOVE")) {
+        next.admission = ZH_REMOVED;
+        required = ZH_ACCEPTED;
+    } else if (!strcmp(action, "pair_again") && !confirm[0]) {
+        if (!zh_node_blocked(node))
+            return 409;
+        required = node->admission;
+        next.admission = ZH_PAIR_AGAIN;
+        next.joined = next.leave_confirmed = next.has_state = false;
+        next.interview = ZH_DISCOVERED;
+        next.profile = ZH_UNKNOWN;
+        next.observed_ms = next.battery_observed_ms = 0;
+        next.battery_half_percent = next.battery_decivolts = -1;
+        next.low_battery = next.power_low_battery = next.tamper = false;
+    } else {
+        return 400;
+    }
+    if (node->admission != required)
+        return 409;
+
+    if (next.admission == ZH_REMOVED &&
+        (!zh_app_queue_cleanup(app, &app->config.mqtt, node) ||
+        (app->cleanup_dirty && !zh_app_save_cleanup(app))))
+        return 503;
+    next.publish = next.admission == ZH_ACCEPTED;
+    next.leave_after = 0;
+    if (zh_node_save(&app->registry, &next)) {
+        /* Restore the live retained snapshot if its cleanup was queued. */
+        node->publish = true;
+        return 503;
+    }
+    next.dirty = false;
+    *node = next;
+    if (next.admission == ZH_PAIR_AGAIN && app->radio.leave_node == node)
+        app->radio.leave_node = NULL;
+    if (next.admission == ZH_ACCEPTED && node->publish && zh_node_low_battery(node) &&
+        zh_mqtt_status(app->mqtt).online)
+        publish_low_battery(app, node);
     return 200;
 }
 
@@ -846,8 +929,25 @@ void zh_app_dispatch(void *context, const struct zh_http_request *request,
         ieee[16] = 0;
         struct zh_node *node = zh_ieee_string(ieee) ? zh_node_find(&app->registry, ieee) : NULL;
         const char *suffix = path + 30;
-        if (!node || (*suffix && strcmp(suffix, "/trace"))) {
+        if (!node || (*suffix && strcmp(suffix, "/trace") && strcmp(suffix, "/admission"))) {
             zh_http_text(reply, 404, "{\"error\":\"unknown device or route\"}");
+        } else if (!strcmp(suffix, "/admission")) {
+            if (!post) {
+                zh_http_text(reply, 405, "{\"error\":\"method not allowed\"}");
+                reply->allow = "POST";
+                return;
+            }
+            cJSON *body = media_json(request->content_type) ?
+                zh_json_parse(request->body, request->body_size) : NULL;
+            unsigned result = update_admission(app, node, body);
+            cJSON_Delete(body);
+            if (result == 200)
+                json_reply(reply, result, zh_node_json(node, app->wall_ms));
+            else
+                zh_http_text(reply, result, result == 400 ?
+                    "{\"error\":\"invalid action or confirmation\"}" : result == 409 ?
+                    "{\"error\":\"device admission status changed\"}" :
+                    "{\"error\":\"state storage unavailable\"}");
         } else if (!*suffix && get) {
             json_reply(reply, 200, zh_node_json(node, app->wall_ms));
         } else if (!*suffix && patch) {
@@ -859,7 +959,8 @@ void zh_app_dispatch(void *context, const struct zh_http_request *request,
                 json_reply(reply, result, zh_node_json(node, app->wall_ms));
             else
                 zh_http_text(reply, result, result == 400 ?
-                    "{\"error\":\"invalid node settings\"}" :
+                    "{\"error\":\"invalid node settings\"}" : result == 409 ?
+                    "{\"error\":\"device has been rejected or removed\"}" :
                     "{\"error\":\"state storage unavailable\"}");
         } else if (*suffix && get) {
             json_reply(reply, 200, zh_trace_json(node));

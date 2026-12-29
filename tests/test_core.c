@@ -300,6 +300,8 @@ static void physical_startup_fixture(void)
     uint64_t now = 0;
     znp_sim_connect(peer, 500, 0);
     znp_sim_blank(peer);
+    peer->idle_ieee_placeholder = true;
+    peer->incoming_trailer = true;
     zh_radio_init(radio, &cfg, registry, NULL, NULL);
     peer_tick(radio, peer, fd, &now, 150);
     assert(radio->stage == ZH_RADIO_MISMATCH && !peer->nv_writes);
@@ -310,6 +312,11 @@ static void physical_startup_fixture(void)
     struct zh_network_config wrong_coordinator = form;
     strcpy(wrong_coordinator.coordinator, "00124b0000000099");
     assert(!zh_radio_network_action(radio, &wrong_coordinator));
+    peer->configured_pan_id = 0x4321;
+    assert(zh_radio_network_action(radio, &form));
+    peer_tick(radio, peer, fd, &now, 750);
+    assert(radio->stage == ZH_RADIO_MISMATCH && !peer->nv_writes && !peer->formation_requests);
+    peer->configured_pan_id = 0;
     assert(zh_radio_network_action(radio, &form));
     peer_tick(radio, peer, fd, &now, 750);
     struct zh_network_identity identity;

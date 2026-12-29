@@ -42,6 +42,13 @@ function reading(state) {
   return "No reading yet";
 }
 
+function batteryReading(state) {
+  const measurements = [];
+  if ("battery_percent" in state) measurements.push(`${state.battery_percent}%`);
+  if ("battery_voltage_v" in state) measurements.push(`${state.battery_voltage_v.toFixed(1)} V`);
+  return measurements.length ? `Battery ${measurements.join(" · ")}` : "";
+}
+
 function age(timestamp) {
   if (!timestamp) return "";
   const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
@@ -49,24 +56,47 @@ function age(timestamp) {
   return `${relative} · ${new Date(timestamp).toLocaleString()}`;
 }
 
+function profileName(node) {
+  if (node.state.profile !== "unknown") return node.state.profile;
+  return node.interview === "ready" ? "Unidentified device" : "Interview in progress";
+}
+
+async function changeAdmission(node, action, errorId) {
+  const name = node.label || node.ieee;
+  const confirmation = ["reject", "remove"].includes(action) ? action.toUpperCase() : undefined;
+  if (confirmation && !window.confirm(`${confirmation} ${name} and ask it to leave the network?`))
+    return;
+  try {
+    await request(`/api/v1/nodes/${node.ieee}/admission`, "POST",
+      confirmation ? { action, confirm: confirmation } : { action });
+    if (dialog.open) dialog.close();
+    await refresh();
+  } catch (error) {
+    feedback(errorId, error);
+  }
+}
+
 function showNodes() {
   const filter = byId("filter").value.trim().toLowerCase();
-  const matches = nodes.filter(node =>
+  const accepted = nodes.filter(node => !node.admission || node.admission === "accepted");
+  const matches = accepted.filter(node =>
     [node.label, node.location, node.ieee].some(value => value.toLowerCase().includes(filter))
   );
   byId("empty").hidden = matches.length > 0;
-  byId("empty").textContent = nodes.length ? "No matching devices." :
-    "No devices yet. Open commissioning to add a sensor.";
+  byId("empty").textContent = accepted.length ? "No matching devices." :
+    "No accepted devices yet.";
   byId("devices").replaceChildren(...matches.map(node => {
     const card = text("article", "", "device");
     const header = document.createElement("div");
     const freshness = node.state.freshness;
     header.append(text("h3", node.label || node.ieee),
       text("span", freshness, freshness === "current" ? "pill" : "pill stale"));
-    const profile = node.state.profile === "unknown" ? "Unidentified device" : node.state.profile;
+    const profile = profileName(node);
     const metadata = [profile, node.location, node.state.simulated ? "simulated" : ""].filter(Boolean);
     card.append(header, text("p", metadata.join(" · "), "subtle"), text("strong", reading(node.state)));
     if (node.state.observed_ms) card.append(text("span", age(node.state.observed_ms), "subtle"));
+    const battery = batteryReading(node.state);
+    if (battery) card.append(text("p", battery, "subtle battery"));
     if (node.state.low_battery || node.state.tamper) {
       card.append(text("p", [node.state.low_battery ? "Low battery" : "",
         node.state.tamper ? "Tamper" : ""].filter(Boolean).join(" · "), "error"));
@@ -75,6 +105,39 @@ function showNodes() {
     detail.type = "button";
     detail.addEventListener("click", () => openDevice(node));
     card.append(detail);
+    return card;
+  }));
+  const pending = nodes.filter(node => node.admission === "pending");
+  byId("pending-panel").hidden = !pending.length;
+  byId("pending-devices").replaceChildren(...pending.map(node => {
+    const card = text("article", "", "device");
+    const actions = text("div", "", "actions");
+    for (const [label, action] of [["Accept", "accept"], ["Reject", "reject"]]) {
+      const button = text("button", label, action === "reject" ? "secondary" : "");
+      button.type = "button";
+      button.dataset.admission = action;
+      button.addEventListener("click", () => changeAdmission(node, action, "message"));
+      actions.append(button);
+    }
+    card.append(text("h3", node.ieee), text("p", profileName(node), "subtle"), actions);
+    return card;
+  }));
+  const blocked = nodes.filter(node => ["rejected", "removed", "pair_again"].includes(node.admission));
+  byId("blocked-panel").hidden = !blocked.length;
+  byId("blocked-devices").replaceChildren(...blocked.map(node => {
+    const card = text("article", "", "device");
+    const waiting = node.admission === "pair_again";
+    const status = waiting ? "Ready to pair again" : node.admission === "rejected" ? "Rejected" : "Removed";
+    card.append(text("h3", node.label || node.ieee), text("p", status, "subtle"),
+      text("p", waiting ? "Open commissioning and put the device in pairing mode." :
+        node.leave === "confirmed" ? "Leave confirmed" : "Leave pending"));
+    if (!waiting && latestStatus?.device_pair_again) {
+      const button = text("button", "Allow pairing again", "secondary");
+      button.type = "button";
+      button.dataset.admission = "pair_again";
+      button.addEventListener("click", () => changeAdmission(node, "pair_again", "message"));
+      card.append(button);
+    }
     return card;
   }));
 }
@@ -96,6 +159,7 @@ async function openDevice(node) {
   focused = node.ieee;
   byId("device-id").textContent = node.ieee;
   byId("detail-title").textContent = node.label || "Device details";
+  byId("device-remove").hidden = !latestStatus?.device_admission || node.admission !== "accepted";
   for (const key of ["label", "location", "device_topic", "retain_state"]) {
     form.elements.namedItem(key).value = node[key];
   }
@@ -252,7 +316,7 @@ async function refresh() {
     byId("radio").textContent = status.radio.replaceAll("_", " ");
     byId("broker").textContent = status.mqtt;
     byId("channel").textContent = status.channel || "—";
-    byId("total").textContent = String(status.nodes);
+    byId("total").textContent = String(nodes.filter(node => !node.admission || node.admission === "accepted").length);
     const issues = [status.radio_error, status.mqtt_error, status.reload_error,
       status.storage_error ? "State storage unavailable" : "",
       status.invalid_node_files ? `${status.invalid_node_files} invalid node files` : ""].filter(Boolean);
@@ -297,6 +361,10 @@ byId("join-open").addEventListener("click", () => join("POST"));
 byId("join-close").addEventListener("click", () => join("DELETE"));
 byId("filter").addEventListener("input", showNodes);
 byId("detail-close").addEventListener("click", () => dialog.close());
+byId("device-remove").addEventListener("click", () => {
+  const node = nodes.find(node => node.ieee === focused);
+  if (node) changeAdmission(node, "remove", "detail-error");
+});
 dialog.addEventListener("close", () => { focused = null; });
 byId("trace-toggle").addEventListener("click", async () => {
   try {

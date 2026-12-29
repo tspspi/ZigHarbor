@@ -48,7 +48,7 @@ input:focus-visible, button:focus-visible, select:focus-visible { outline: 2px s
 .section-head { justify-content: space-between; flex-wrap: wrap; }
 .inventory .section-head h2 { margin-right: auto; }
 .inventory input { width: min(17rem, 100%); }
-#devices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .85rem; margin-top: .9rem; }
+.device-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .85rem; margin-top: .9rem; }
 .device {
   padding: .9rem; border: 1px solid var(--line); border-radius: .65rem; background: #f9fcfa;
   display: flex; flex-direction: column; gap: .4rem; overflow-wrap: anywhere;
@@ -90,10 +90,10 @@ pre {
 .download { display: inline-block; margin-top: .75rem; color: var(--accent); font-weight: 650; }
 @media (max-width: 760px) {
   .summary, .maintenance-grid { grid-template-columns: 1fr; }
-  #devices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .device-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 480px) {
   main { width: calc(100% - 1.25rem); margin: 1rem auto; }
   .overview dl { grid-template-columns: repeat(2, 1fr); }
-  #devices { grid-template-columns: 1fr; }
+  .device-grid { grid-template-columns: 1fr; }
 }
